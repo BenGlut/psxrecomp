@@ -1548,7 +1548,9 @@ static void pad_process_byte(uint8_t tx_byte) {
              * responses; only valid while in config mode (a digital pad ignores
              * them, handled by the else branch below). */
             static const uint8_t r_def[8] = { 0xF3,0x5A,0x00,0x00,0x00,0x00,0x00,0x00 };
-            static const uint8_t r_45[8]  = { 0xF3,0x5A,0x03,0x02,0x01,0x02,0x01,0x00 };
+            /* 0x45 Get Status: 01h,02h,<analog>,02h,01h,00h (Beetle frontio.c
+             * DualShock 0x4500/0x4501). The analog byte is response index 4. */
+            static const uint8_t r_45[8]  = { 0xF3,0x5A,0x01,0x02,0x00,0x02,0x01,0x00 };
             static const uint8_t r_46[8]  = { 0xF3,0x5A,0x00,0x00,0x01,0x02,0x00,0x0A };
             static const uint8_t r_47[8]  = { 0xF3,0x5A,0x00,0x00,0x02,0x00,0x01,0x00 };
             static const uint8_t r_4c[8]  = { 0xF3,0x5A,0x00,0x00,0x00,0x04,0x00,0x00 };
@@ -1570,7 +1572,7 @@ static void pad_process_byte(uint8_t tx_byte) {
                         { 0xF3, 0x5A, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00 };
                     memcpy(pad_response, jogcon_45, sizeof(jogcon_45));
                 } else {
-                    pad_response[3] = pad_analog[lp] ? 0x01 : 0x00;
+                    pad_response[4] = pad_analog[lp] ? 0x01 : 0x00;
                 }
             }
             /* JogCon config commands are not the DualShock's canned tables:
@@ -1647,6 +1649,31 @@ static void pad_process_byte(uint8_t tx_byte) {
                         if (tx_byte == 0x00) pad_response[5] = 0x04;
                         else if (tx_byte == 0x01) pad_response[4] = 0x03;
                     }
+                }
+                /* DualShock config queries select their reply tail with the
+                 * index byte that arrives here (Beetle frontio.c 0x4601 /
+                 * 0x4701 / 0x4C01): bytes 3..7 follow that index, byte 2 was
+                 * already shifted out. Only config-mode replies (ID 0xF3) of
+                 * the modern state machine; legacy canned answers unchanged. */
+                if (!g_pad_legacy_cfg && pad_response_idx == 2 &&
+                    pad_response[0] == 0xF3 &&
+                    (pad_analog_device[rs] == SIO_PAD_DUALSHOCK) &&
+                    (pad_current_cmd == 0x46 || pad_current_cmd == 0x47 ||
+                     pad_current_cmd == 0x4C)) {
+                    static const uint8_t t46_0[5] = { 0x00,0x01,0x02,0x00,0x0A };
+                    static const uint8_t t46_1[5] = { 0x00,0x01,0x01,0x01,0x14 };
+                    static const uint8_t t47_0[5] = { 0x00,0x02,0x00,0x01,0x00 };
+                    static const uint8_t t4c_0[5] = { 0x00,0x00,0x04,0x00,0x00 };
+                    static const uint8_t t4c_1[5] = { 0x00,0x00,0x07,0x00,0x00 };
+                    static const uint8_t tzero[5] = { 0x00,0x00,0x00,0x00,0x00 };
+                    const uint8_t *t = tzero;
+                    if (pad_current_cmd == 0x46)
+                        t = (tx_byte == 0x00) ? t46_0 : (tx_byte == 0x01) ? t46_1 : tzero;
+                    else if (pad_current_cmd == 0x47)
+                        t = (tx_byte == 0x00) ? t47_0 : tzero;
+                    else
+                        t = (tx_byte == 0x00) ? t4c_0 : (tx_byte == 0x01) ? t4c_1 : tzero;
+                    memcpy(&pad_response[3], t, 5);
                 }
                 /* The six data bytes after 0x42's leading 0x00 occupy response
                  * indexes 2..7. Route each through the map negotiated by 0x4D. */

@@ -1023,6 +1023,12 @@ if(BUILD_TESTING)
         src/sio.c)
     target_include_directories(sio_dualshock_rumble_test PRIVATE include)
     add_test(NAME sio_dualshock_rumble_test COMMAND sio_dualshock_rumble_test)
+    add_executable(sio_dualshock_config_replies_test
+        tests/test_sio_dualshock_config_replies.c
+        src/sio.c)
+    target_include_directories(sio_dualshock_config_replies_test PRIVATE include)
+    add_test(NAME sio_dualshock_config_replies_test
+             COMMAND sio_dualshock_config_replies_test)
     add_executable(sio_jogcon_protocol_test
         tests/test_sio_jogcon_protocol.c
         src/sio.c)
