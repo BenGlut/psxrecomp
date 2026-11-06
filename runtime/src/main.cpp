@@ -1747,6 +1747,14 @@ static bool ensure_sdl_pixel_buf_capacity(size_t pixels) {
  * session vanilla (mods cleared), the LAN MOTK1 wire protocol, lobby caps
  * without mod fields, and the neutral headless idle pad. */
 static int g_netplay_content_negotiation = 0;
+/* The resolved settings.toml/game.toml BIOS boot settings of THIS process,
+ * captured once at startup. A lobby host publishes them in its match caps
+ * (PsxLobbyMatchCaps.bios_hle / fast_boot); a guest boots the match with the
+ * host's values. The boot plan they produce changes the guest simulation
+ * (kernel-call HLE tier, shell boot-skip), so peers that differ never run the
+ * same game. */
+static int g_np_boot_bios_hle = 0;
+static int g_np_boot_fast_boot = 0;
 static int title_netplay_aspect_index(int num, int den) {
     if (num <= 0 || den <= 0) return 0;
     return num * 9 == den * 21 ? 2 : num * 9 == den * 16 ? 1 : 0;
@@ -7356,6 +7364,22 @@ static void netplay_barrier_admit(int override) {
          * not treat rx silence as disconnect — that was kicking both peers to
          * the lobby mid-load. Same BYE-only policy while LINKING so a rematch
          * peer still booting cannot be false-disconnected at 15s. */
+        /* Delay sync: committed core digests of the same ticks differ — the
+         * peers run two different games. End the match with its own reason
+         * instead of letting it continue silently. Checked before the peer
+         * disconnect: the peer that notices first leaves, and the other must
+         * still report the desync rather than "the other player left". */
+        {
+            uint32_t ct = 0, cl = 0, cp = 0;
+            if (psx_netplay_core_desync(&ct, &cl, &cp)) {
+                std::fprintf(stderr,
+                             "psxrecomp: netplay core desync at sim=%u (local=%08x "
+                             "peer=%08x) — returning to lobby\n",
+                             (unsigned)ct, (unsigned)cl, (unsigned)cp);
+                netplay_soft_exit("netplay_state_desync");
+                if (psx_return_to_lobby_requested()) goto done;
+            }
+        }
         if (psx_netplay_peer_disconnected(
                 (psx_netplay_in_load_barrier() || !running)
                     ? 0u
@@ -13969,6 +13993,8 @@ namespace {
         }
         title_netplay_fix_caps_view(&caps);
         caps.turbo_loads   = s ? (s->turbo_loads != 0) : 0;
+        caps.bios_hle      = g_np_boot_bios_hle;
+        caps.fast_boot     = g_np_boot_fast_boot;
         caps.auto_skip_fmv = s ? (s->auto_skip_fmv != 0) : 0;
         caps.input_delay   = g_lnch_lobby_input_delay;
         if (caps.input_delay < 2) caps.input_delay = 2;
@@ -17610,6 +17636,57 @@ static void host_pause_service(void) {
     }
 }
 
+/* The BIOS backend plan this process will boot with — the single place that
+ * turns the requested settings into (call_hle, boot_skip). Env overrides:
+ * PSX_BIOS_HLE / PSX_BIOS_HLE_KEEP_INTRO ('0' = off, anything else = on).
+ * Pure apart from the env reads; psx_bios_image must already be selected.
+ * Used for the boot itself and, before the session starts, for the netplay
+ * content gate: the plan changes the guest simulation, so every peer must
+ * boot with the same one. */
+static PsxBiosHlePlan resolve_bios_hle_plan(bool bios_hle, bool keep_intro,
+                                            bool fast_boot, bool have_game_entry,
+                                            bool netplay_enabled) {
+    if (const char* e = std::getenv("PSX_BIOS_HLE"))
+        bios_hle = (e[0] && e[0] != '0');
+    if (const char* e = std::getenv("PSX_BIOS_HLE_KEEP_INTRO"))
+        keep_intro = (e[0] && e[0] != '0');
+    /* The two axes (kernel-call HLE, boot-skip) have DIFFERENT per-image
+     * requirements, so they are decided in ONE pure place —
+     * psx_bios_hle_plan(), runtime/src/bios_hle_plan.c. Conflating them
+     * broke boot-skip on OpenBIOS: call-HLE needs deliver_event_ret, the
+     * boot-skip needs only shell_entry_phys, so refusing the former must
+     * not silently cancel the latter. */
+    PsxBiosHleRequest req;
+    req.bios_hle               = bios_hle ? 1 : 0;
+    req.keep_intro             = keep_intro ? 1 : 0;
+    req.fast_boot              = fast_boot ? 1 : 0;
+    req.have_deliver_event_ret = (psx_bios_image.deliver_event_ret != 0);
+    req.have_shell_entry       = (psx_bios_image.shell_entry_phys != 0);
+    req.have_game_entry        = have_game_entry ? 1 : 0;
+    const PSXModNetplayProfile* boot_profile = psx_mod_netplay_profile();
+    if (netplay_enabled && boot_profile && boot_profile->skip_bios_intro) {
+        req.bios_hle = 0;
+        req.keep_intro = 0;
+        req.fast_boot = 1;
+    }
+    return psx_bios_hle_plan(req);
+}
+
+/* Fold an 8-hex-digit session tag into the last 32 bits of a netplay content
+ * fingerprint, creating the neutral fingerprint first when none is set yet. */
+static void netplay_fold_content_tag(char fp[65], uint32_t tag_value) {
+    char tag[9];
+    std::snprintf(tag, sizeof tag, "%08x", (unsigned)tag_value);
+    if (std::strlen(fp) != 64)
+        std::snprintf(fp, 65, "%s",
+                      "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c00000000");
+    auto hv = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+    for (int i = 0; i < 8; ++i) {
+        char* d = &fp[56 + i];
+        *d = "0123456789abcdef"[hv(*d) ^ hv(tag[i])];
+    }
+}
+
 int main(int argc, char** argv) {
     g_main_argc = argc;
     g_main_argv = argv;
@@ -18772,6 +18849,8 @@ int main(int argc, char** argv) {
                 "settings save.\n");
         if (us.has_fast_boot)      fast_boot = us.fast_boot;
         if (us.has_bios_hle)       bios_hle  = us.bios_hle;
+        g_np_boot_bios_hle  = bios_hle ? 1 : 0;
+        g_np_boot_fast_boot = fast_boot ? 1 : 0;
         if (us.has_fullscreen)     g_fullscreen      = us.fullscreen;
         if (us.has_aspect_ratio) {
             g_video_aspect_num = us.aspect_num;
@@ -20153,6 +20232,22 @@ int main(int argc, char** argv) {
                     turbo_loads_offered && seed.turbo_loads ? 1 : 0;
                 fast_boot = seed.fast_boot;
                 bios_hle  = seed.bios_hle;
+#if defined(PSX_HAS_LOBBY_CLIENT)
+                /* Host-authoritative boot settings for the match. Applied to
+                 * this boot only: seed (and with it settings.toml) keeps the
+                 * player's own offline preference. */
+                if (ls.netplay_launch.enabled) {
+                    const PsxLobbyMatchCaps* caps = psx_lobby_match_caps();
+                    if (caps && caps->valid) {
+                        bios_hle  = caps->bios_hle != 0;
+                        fast_boot = caps->fast_boot != 0;
+                        std::fprintf(stdout,
+                            "psxrecomp: netplay boot settings from host: "
+                            "bios_hle=%d fast_boot=%d (match only)\n",
+                            bios_hle ? 1 : 0, fast_boot ? 1 : 0);
+                    }
+                }
+#endif
                 g_fullscreen      = seed.fullscreen;
                 g_frame_interpolation = seed.frame_interpolation ? 1 : 0;
                 g_frame_interpolation_fps = seed.frame_interpolation_fps;
@@ -21584,19 +21679,27 @@ session_reboot:
         // start). 1 (faithful) leaves the fingerprint, and vanilla sessions,
         // exactly as before.
         if (psx_guest_cycle_scale_config() != 1u) {
-            char tag[9];
-            std::snprintf(tag, sizeof tag, "%08x",
-                          psx_gcs_session_profile(psx_guest_cycle_scale_config(), g_psx_gcs_batch));
-            if (std::strlen(net_cfg.content_fingerprint) != 64)
-                std::snprintf(net_cfg.content_fingerprint, sizeof(net_cfg.content_fingerprint),
-                              "%s", "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c00000000");
-            for (int i = 0; i < 8; ++i) {
-                char* d = &net_cfg.content_fingerprint[56 + i];
-                auto hv = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
-                *d = "0123456789abcdef"[hv(*d) ^ hv(tag[i])];
-            }
+            netplay_fold_content_tag(
+                net_cfg.content_fingerprint,
+                psx_gcs_session_profile(psx_guest_cycle_scale_config(), g_psx_gcs_batch));
             std::printf("psxrecomp: netplay requires guest_cycle_scale %u, batch profile %d on every peer\n",
                         psx_guest_cycle_scale_config(), g_psx_gcs_batch != 0);
+        }
+        // The BIOS boot plan (kernel-call HLE tier, shell boot-skip) changes
+        // the guest simulation from the first instructions on, and it comes
+        // from each player's own settings.toml. Fold the plan every peer will
+        // actually boot with into the content gate, on every transport, so
+        // peers that differ refuse the session before guest execution
+        // instead of running two different games (the boot digest at tick 0
+        // is still identical: the shell skip diverges a few ticks later).
+        {
+            const PsxBiosHlePlan np_plan = resolve_bios_hle_plan(
+                bios_hle, bios_hle_keep_intro, fast_boot, game_entry_pc != 0, true);
+            netplay_fold_content_tag(
+                net_cfg.content_fingerprint,
+                0xb0070000u | (np_plan.call_hle ? 2u : 0u) | (np_plan.boot_skip ? 1u : 0u));
+            std::printf("psxrecomp: netplay requires bios boot plan call_hle=%d boot_skip=%d on every peer\n",
+                        np_plan.call_hle ? 1 : 0, np_plan.boot_skip ? 1 : 0);
         }
         const int nrc = psx_netplay_start(&net_cfg);
         if (nrc != 0) {
@@ -21654,30 +21757,9 @@ session_reboot:
      * aliases the boot-skip alone. Env overrides: PSX_BIOS_HLE /
      * PSX_BIOS_HLE_KEEP_INTRO ('0' = off, anything else = on). */
     {
-        if (const char* e = std::getenv("PSX_BIOS_HLE"))
-            bios_hle = (e[0] && e[0] != '0');
-        if (const char* e = std::getenv("PSX_BIOS_HLE_KEEP_INTRO"))
-            bios_hle_keep_intro = (e[0] && e[0] != '0');
-        /* The two axes (kernel-call HLE, boot-skip) have DIFFERENT per-image
-         * requirements, so they are decided in ONE pure place —
-         * psx_bios_hle_plan(), runtime/src/bios_hle_plan.c. Conflating them
-         * broke boot-skip on OpenBIOS: call-HLE needs deliver_event_ret, the
-         * boot-skip needs only shell_entry_phys, so refusing the former must
-         * not silently cancel the latter. */
-        PsxBiosHleRequest req;
-        req.bios_hle               = bios_hle ? 1 : 0;
-        req.keep_intro             = bios_hle_keep_intro ? 1 : 0;
-        req.fast_boot              = fast_boot ? 1 : 0;
-        req.have_deliver_event_ret = (psx_bios_image.deliver_event_ret != 0);
-        req.have_shell_entry       = (psx_bios_image.shell_entry_phys != 0);
-        req.have_game_entry        = (game_entry_pc != 0);
-        const PSXModNetplayProfile* boot_profile = psx_mod_netplay_profile();
-        if (net_cfg.enabled && boot_profile && boot_profile->skip_bios_intro) {
-            req.bios_hle = 0;
-            req.keep_intro = 0;
-            req.fast_boot = 1;
-        }
-        const PsxBiosHlePlan plan = psx_bios_hle_plan(req);
+        const PsxBiosHlePlan plan = resolve_bios_hle_plan(
+            bios_hle, bios_hle_keep_intro, fast_boot, game_entry_pc != 0,
+            net_cfg.enabled != 0);
 
         /* Call-HLE is a per-image capability, not just a preference: an image
          * exporting no DeliverEvent anchor (OpenBIOS until validated) declares

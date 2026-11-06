@@ -22,6 +22,9 @@ static const NetplayExitReason k_reasons[] = {
       "The match ended: loading the shared save state timed out." },
     { "netplay_link_stall",
       "The match ended: could not connect to the other player in time." },
+    { "netplay_state_desync",
+      "The match ended: the players' games stopped matching "
+      "(different settings or a desync)." },
     { "netplay_admit_stall",
       "The match ended: the players' games stopped running in step." },
 };

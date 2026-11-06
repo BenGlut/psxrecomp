@@ -296,6 +296,11 @@ int  psx_netplay_live_pad_buttons(uint16_t *out);
 
 /* 1 if INPUT_CONFIRM hash disagreement stalled the session. */
 int  psx_netplay_input_desync(uint32_t *tick, uint32_t *local_hash, uint32_t *remote_hash);
+/* Delay-sync core desync: 1 once committed core digests of the same ticks
+ * differed between the peers (final; ends the match). tick/hashes report the
+ * first differing tick. mismatch_ticks counts differing ticks seen so far. */
+int  psx_netplay_core_desync(uint32_t *tick, uint32_t *local_hash, uint32_t *peer_hash);
+uint32_t psx_netplay_core_mismatch_ticks(void);
 
 /* 1 if peer sent BYE or went silent for ~timeout_ms (default 1500).
  * Pass 0 for BYE-only (load barrier / LINKING before HELLO). */

@@ -15,6 +15,7 @@ int main(void)
     static const char *const ended[] = {
         "netplay_boot_mismatch", "netplay_peer_disconnect", "netplay_load_failed",
         "netplay_load_stall", "netplay_link_stall", "netplay_admit_stall",
+        "netplay_state_desync",
     };
     size_t i;
 

@@ -520,6 +520,14 @@ int  psx_netplay_live_pad_buttons(uint16_t *out)
         *out = 0xFFFFu;
     return 0;
 }
+int  psx_netplay_core_desync(uint32_t *tick, uint32_t *local_hash, uint32_t *peer_hash)
+{
+    (void)tick;
+    (void)local_hash;
+    (void)peer_hash;
+    return 0;
+}
+uint32_t psx_netplay_core_mismatch_ticks(void) { return 0; }
 int  psx_netplay_input_desync(uint32_t *tick, uint32_t *local_hash, uint32_t *remote_hash)
 {
     (void)tick;
@@ -695,6 +703,17 @@ typedef struct NpPartSlot {
 } NpPartSlot;
 static NpPartSlot s_part_ring[NP_PART_RING];
 static int s_core_diverge_logged;
+/* Delay-sync core desync. Delay sync never predicts or resimulates, so every
+ * tick both peers committed must carry the same core digest; a pair that
+ * differs means the peers are no longer running the same game (different
+ * boot settings, a missed determinism input, a bug). Rollback has its own
+ * fork recovery and is left out. A few distinct mismatched ticks make it
+ * final: the session ends with netplay_state_desync instead of continuing
+ * as two different games. */
+#define NP_CORE_DESYNC_TICKS 3u
+static int s_core_desync;
+static uint32_t s_core_desync_tick, s_core_desync_local, s_core_desync_peer;
+static uint32_t s_core_mm_count, s_core_mm_last_tick;
 static uint32_t s_live_dig_last_tick = 0xffffffffu;
 /* §54: HC-fork recovery — a live core fork with no pad mispredict never
  * opened an episode (FIRST CORE DIVERGE was log-only), so a swallowed
@@ -716,6 +735,10 @@ static void np_part_ring_reset(void)
 {
     memset(s_part_ring, 0, sizeof(s_part_ring));
     s_core_diverge_logged = 0;
+    s_core_desync = 0;
+    s_core_desync_tick = s_core_desync_local = s_core_desync_peer = 0;
+    s_core_mm_count = 0;
+    s_core_mm_last_tick = 0xffffffffu;
     s_live_dig_last_tick = 0xffffffffu;
     s_fork_tick = 0xffffffffu;
     s_fork_first_sim = 0;
@@ -1061,6 +1084,48 @@ static void np_cd_bisect_tick(uint32_t tick)
     fflush(stderr);
 }
 
+/* Compare one tick once both peers' digests for it are known (called from
+ * the local commit and from the peer-commit drain, whichever lands second). */
+static void np_note_core_pair(uint32_t tick)
+{
+    uint32_t ld = 0, pd = 0;
+    if (g_np.rollback || s_core_desync)
+        return;
+    if (!netplay_hc_local_digest(&g_np.hc, tick, &ld) ||
+        !netplay_hc_peer_digest(&g_np.hc, tick, &pd) || ld == pd)
+        return;
+    if (s_core_mm_count && tick == s_core_mm_last_tick)
+        return;
+    if (!s_core_mm_count) {
+        s_core_desync_tick = tick;
+        s_core_desync_local = ld;
+        s_core_desync_peer = pd;
+    }
+    s_core_mm_last_tick = tick;
+    if (++s_core_mm_count < NP_CORE_DESYNC_TICKS)
+        return;
+    s_core_desync = 1;
+    fprintf(stderr,
+            "psxrecomp: netplay core desync (delay sync): %u ticks differ, first "
+            "sim=%u local=%08x peer=%08x\n",
+            (unsigned)s_core_mm_count, (unsigned)s_core_desync_tick,
+            (unsigned)s_core_desync_local, (unsigned)s_core_desync_peer);
+    fflush(stderr);
+}
+
+int psx_netplay_core_desync(uint32_t *tick, uint32_t *local_hash, uint32_t *peer_hash)
+{
+    if (tick) *tick = s_core_mm_count ? s_core_desync_tick : 0u;
+    if (local_hash) *local_hash = s_core_mm_count ? s_core_desync_local : 0u;
+    if (peer_hash) *peer_hash = s_core_mm_count ? s_core_desync_peer : 0u;
+    return psx_netplay_active() && s_core_desync;
+}
+
+uint32_t psx_netplay_core_mismatch_ticks(void)
+{
+    return s_core_mm_count;
+}
+
 static void np_check_core_diverge(void)
 {
     uint32_t tick = 0, local_d = 0, peer_d = 0;
@@ -1113,6 +1178,7 @@ static void np_drain_peer_frame_commits(void)
         netplay_hc_note_peer_from(&g_np.hc,
                                   rnet_session_rb_last_take_from(g_np.session),
                                   through, hash);
+        np_note_core_pair(through);
     }
     /* FIRST CORE can stick the watermark forever once that tick ages out of
      * the 128-slot ring — heal so choose_load_tick sees a real frontier. */
@@ -1173,6 +1239,7 @@ static void np_emit_frame_commit(uint32_t tick)
     }
     np_part_ring_put(tick, &parts, av, cd, spu, mdec, aux);
     netplay_hc_note_local(&g_np.hc, tick, parts.core);
+    np_note_core_pair(tick);
     if (tick == 0u)
         psx_netplay_rb_boot_dig0_note_local(parts.core);
     (void)rnet_session_send_rb_frame_commit(g_np.session, tick, parts.core);

@@ -8535,16 +8535,22 @@ static void handle_netplay_status(int id, const char *json)
     psx_netplay_diag_snapshot(arch, sizeof(arch), &max_players, &players);
     psx_netplay_admit_wait_info(stall, sizeof(stall), &tick, &lead);
     int desync = psx_netplay_input_desync(&bad_tick, &local_hash, &remote_hash);
-    char out[768];
+    uint32_t core_tick = 0, core_local = 0, core_peer = 0;
+    int core_desync = psx_netplay_core_desync(&core_tick, &core_local, &core_peer);
+    char out[1024];
     snprintf(out, sizeof(out), "{\"id\":%d,\"ok\":true,\"active\":%d,\"host\":%d,"
           "\"rollback\":%d,\"architecture\":\"%s\",\"max_players\":%d,"
           "\"players\":%d,\"tick\":%u,\"resolved_through\":%u,"
           "\"stall\":\"%s\",\"remote_lead\":%d,\"desync\":%d,"
-          "\"desync_tick\":%u,\"local_hash\":%u,\"remote_hash\":%u}",
+          "\"desync_tick\":%u,\"local_hash\":%u,\"remote_hash\":%u,"
+          "\"core_desync\":%d,\"core_mismatch_ticks\":%u,\"core_desync_tick\":%u,"
+          "\"core_local_hash\":%u,\"core_peer_hash\":%u}",
           id, psx_netplay_active(), psx_netplay_is_host(),
           psx_netplay_rollback_mode(), arch, max_players, players, tick,
           psx_netplay_resolved_through(), stall, lead, desync,
-          bad_tick, local_hash, remote_hash);
+          bad_tick, local_hash, remote_hash,
+          core_desync, (unsigned)psx_netplay_core_mismatch_ticks(), core_tick,
+          core_local, core_peer);
     debug_server_send_line(out);
 }
 
