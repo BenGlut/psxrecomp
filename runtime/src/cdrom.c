@@ -255,6 +255,7 @@ static uint64_t s_cd_timing_reset_cycle;
 static uint64_t s_cd_probe_read_start_count, s_cd_probe_read_start_cycles;
 static uint64_t s_cd_probe_pause_count, s_cd_probe_pause_cycles;
 static uint64_t s_cd_probe_seek_count, s_cd_probe_seek_cycles;
+static uint64_t s_cd_probe_read_seek_count, s_cd_probe_read_seek_cycles;
 static uint64_t s_cd_probe_motor_count, s_cd_probe_motor_cycles;
 static uint64_t s_cd_probe_stop_count, s_cd_probe_stop_cycles;
 
@@ -1077,6 +1078,7 @@ void cdrom_timing_reset(void) {
     s_cd_probe_read_start_count = s_cd_probe_read_start_cycles = 0;
     s_cd_probe_pause_count = s_cd_probe_pause_cycles = 0;
     s_cd_probe_seek_count = s_cd_probe_seek_cycles = 0;
+    s_cd_probe_read_seek_count = s_cd_probe_read_seek_cycles = 0;
     s_cd_probe_motor_count = s_cd_probe_motor_cycles = 0;
     s_cd_probe_stop_count = s_cd_probe_stop_cycles = 0;
 }
@@ -1158,6 +1160,7 @@ void cdrom_timing_stats_json(char *out, int cap) {
              "\"lost\":%llu,\"dma_refills\":%llu,"
              "\"data_span_cycles\":%llu,\"window_cycles\":%llu,"
              "\"read_start_count\":%llu,\"read_start_cycles\":%llu,"
+             "\"read_seek_count\":%llu,\"read_seek_cycles\":%llu,"
              "\"pause_count\":%llu,\"pause_cycles\":%llu,"
              "\"seek_count\":%llu,\"seek_cycles\":%llu,"
              "\"motor_count\":%llu,\"motor_cycles\":%llu,"
@@ -1184,6 +1187,8 @@ void cdrom_timing_stats_json(char *out, int cap) {
              (unsigned long long)(psx_cycle_count - s_cd_timing_reset_cycle),
              (unsigned long long)s_cd_probe_read_start_count,
              (unsigned long long)s_cd_probe_read_start_cycles,
+             (unsigned long long)s_cd_probe_read_seek_count,
+             (unsigned long long)s_cd_probe_read_seek_cycles,
              (unsigned long long)s_cd_probe_pause_count,
              (unsigned long long)s_cd_probe_pause_cycles,
              (unsigned long long)s_cd_probe_seek_count,
@@ -1642,6 +1647,36 @@ static int read_continues_current_stream(void) {
     return 1;
 }
 
+/* Head-movement time for a ReadN/ReadS that moves the drive to a new SetLoc
+ * target. Beetle PS_CDC::CalcSeekTime (cdc.cpp), which ReadBase adds before
+ * the first sector of a relocated read:
+ *   - motor stopped: head assumed at LBA 0 plus one second of spin-up;
+ *   - |distance| * 33868800 / (72*60*75) cycles (whole disc ~ 1 s), min 20000;
+ *   - a jump of >= 2250 sectors adds 0.3 s of sled settling.
+ * Beetle's extra PSX_GetRandU32(0, 25000) jitter is left out: the runtime is
+ * deterministic (netplay lockstep, savestate replay). Beetle's paused-resume
+ * penalty (< 2250 sectors from DS_PAUSED) is not modelled yet.
+ *
+ * Without this a far ReadS started after only ~1 sector period (13 ms for a
+ * whole-disc jump instead of ~0.6-0.9 s in Beetle/DuckStation/PCSX-Redux),
+ * which moved the CD IRQ ordering at an FMV transition onto a stale-sector
+ * race (Micro Maniacs CODELOGO.STR -> INTRO.STR, 2 config-capable pads). */
+static int read_seek_cycles(int from_lba, int to_lba) {
+    const int64_t clk = 33868800;
+    int64_t ret = 0;
+    if (!(stat_reg & CDSTAT_MOTOR)) {
+        from_lba = 0;
+        ret += clk;
+    }
+    int64_t diff = from_lba > to_lba ? (int64_t)from_lba - to_lba
+                                     : (int64_t)to_lba - from_lba;
+    int64_t travel = diff * clk / (72 * 60 * 75);
+    ret += travel < 20000 ? 20000 : travel;
+    if (diff >= 2250)
+        ret += clk * 300 / 1000;
+    return apply_read_speed((int)ret);
+}
+
 static void start_read_stream(uint8_t cmd) {
     cdda_playing = 0;
     cdda_track = 0;
@@ -1660,7 +1695,16 @@ static void start_read_stream(uint8_t cmd) {
      * read_* at the next sector; a later ReadN/ReadS without Setloc resumes
      * there. Reusing seek_* unconditionally restarts XA dialogue at its first
      * sector while the game's subtitle clock resumes where it paused. */
+    int seek_delay = 0;
     if (setloc_pending) {
+        /* Head sits after the last sector it delivered (or at the stream's
+         * resume point when nothing has been read yet). */
+        int head = (last_sector_lba >= 0)
+            ? last_sector_lba + 1
+            : msf_to_lba(read_min, read_sec, read_sect);
+        seek_delay = read_seek_cycles(head, s_setloc_lba);
+        s_cd_probe_read_seek_count++;
+        s_cd_probe_read_seek_cycles += (uint64_t)seek_delay;
         read_min = seek_min;
         read_sec = seek_sec;
         read_sect = seek_sect;
@@ -1668,7 +1712,7 @@ static void start_read_stream(uint8_t cmd) {
     }
     setloc_pending = 0;
     read_cmd = cmd;
-    read_delay = initial_read_delay_cycles();
+    read_delay = initial_read_delay_cycles() + seek_delay;
     s_cd_probe_read_start_count++;
     s_cd_probe_read_start_cycles += (uint64_t)read_delay;
     s_cd_timing_next_due = psx_cycle_count + (uint64_t)read_delay;
