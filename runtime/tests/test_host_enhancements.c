@@ -213,8 +213,25 @@ static void test_resolve(void) {
     req.image_texture_filter = PSX_HOST_ENH_DEFAULT;
     req.image_fmv_filter = PSX_HOST_ENH_DEFAULT;
     req.image_dithering = PSX_HOST_ENH_DEFAULT;
+    req.image_upscaler = PSX_HOST_ENH_DEFAULT;
+    req.image_fsr_sharpness = 40;
     out = psx_host_enh_resolve(&base, &req);
     CHECK(!memcmp(&out, &base, sizeof out));   /* all Game default: the baseline */
+
+    /* FSR 1: the player's choice carries its sharpness; Off keeps the
+     * title's sharpness value; Game default over an FSR title keeps both. */
+    req.image_upscaler = 1;
+    out = psx_host_enh_resolve(&base, &req);
+    CHECK(out.upscaler == 1 && out.fsr_sharpness_pct == 40);
+    PsxHostLook fsr_title = base;
+    fsr_title.upscaler = 1;
+    fsr_title.fsr_sharpness_pct = 70;
+    req.image_upscaler = 0;
+    out = psx_host_enh_resolve(&fsr_title, &req);
+    CHECK(out.upscaler == 0 && out.fsr_sharpness_pct == 70);
+    req.image_upscaler = PSX_HOST_ENH_DEFAULT;
+    out = psx_host_enh_resolve(&fsr_title, &req);
+    CHECK(out.upscaler == 1 && out.fsr_sharpness_pct == 70);
 
     req.crt_screen_kind = 3;
     req.crt_scanlines = 1;
@@ -280,6 +297,11 @@ static void test_parsers(void) {
     CHECK(psx_host_enh_parse_dithering("default") == PSX_HOST_ENH_DEFAULT);
     CHECK(psx_host_enh_parse_dithering(NULL) == PSX_HOST_ENH_DEFAULT);
     CHECK(psx_host_enh_parse_dithering("invalid") == PSX_HOST_ENH_DEFAULT);
+    CHECK(psx_host_enh_parse_upscaler("off") == 0 && psx_host_enh_parse_upscaler("fsr1") == 1);
+    CHECK(psx_host_enh_parse_upscaler("default") == PSX_HOST_ENH_DEFAULT);
+    CHECK(psx_host_enh_parse_upscaler("fsr2") == PSX_HOST_ENH_DEFAULT);
+    CHECK(psx_host_enh_parse_fsr_sharpness("0") == 0 && psx_host_enh_parse_fsr_sharpness("100") == 100);
+    CHECK(psx_host_enh_parse_fsr_sharpness("101") == 90 && psx_host_enh_parse_fsr_sharpness("") == 90);
     CHECK(psx_host_enh_parse_texture_filter("nearest") == PSX_TEXTURE_FILTER_NEAREST);
     CHECK(psx_host_enh_parse_texture_filter("bilinear") == PSX_TEXTURE_FILTER_BILINEAR);
     CHECK(psx_host_enh_parse_texture_filter("xbr") == PSX_TEXTURE_FILTER_XBR);

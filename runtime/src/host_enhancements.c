@@ -30,10 +30,18 @@ void psx_host_enh_request_image(int smoothing, int texture_filter, int fmv_filte
     s_req.image_texture_filter = texture_filter;
     s_req.image_fmv_filter = fmv_filter;
     s_req.image_dithering = PSX_HOST_ENH_DEFAULT;
+    s_req.image_upscaler = PSX_HOST_ENH_DEFAULT;
+    s_req.image_fsr_sharpness = PSX_HOST_ENH_FSR_SHARPNESS_DEFAULT;
 }
 
 void psx_host_enh_request_image_dithering(int mode) {
     s_req.image_dithering = mode >= 0 && mode <= 2 ? mode : PSX_HOST_ENH_DEFAULT;
+}
+
+void psx_host_enh_request_image_upscaler(int mode, int sharpness_pct) {
+    s_req.image_upscaler = mode == 0 || mode == 1 ? mode : PSX_HOST_ENH_DEFAULT;
+    s_req.image_fsr_sharpness = sharpness_pct >= 0 && sharpness_pct <= 100
+        ? sharpness_pct : PSX_HOST_ENH_FSR_SHARPNESS_DEFAULT;
 }
 
 void psx_host_enh_request_audio(void) {
@@ -115,6 +123,17 @@ int psx_host_enh_parse_dithering(const char* text) {
     if (is(text, "native")) return 1;
     if (is(text, "fine")) return 2;
     return PSX_HOST_ENH_DEFAULT;
+}
+
+int psx_host_enh_parse_upscaler(const char* text) {
+    if (is(text, "off")) return 0;
+    if (is(text, "fsr1")) return 1;
+    return PSX_HOST_ENH_DEFAULT;
+}
+
+int psx_host_enh_parse_fsr_sharpness(const char* text) {
+    const int v = parse_int(text, PSX_HOST_ENH_FSR_SHARPNESS_DEFAULT);
+    return v < 0 || v > 100 ? PSX_HOST_ENH_FSR_SHARPNESS_DEFAULT : v;
 }
 
 int psx_host_enh_parse_texture_filter(const char* text) {

@@ -645,6 +645,8 @@ struct RuntimeConfig {
     // grid, identical guest VRAM at every scale; 2 "fine" = elective pattern
     // per internal-resolution pixel; 0 "off" = true colour. OpenGL only.
     int                   video_dithering = 1;
+    int                   video_upscaler = 0;        /* [video] upscaler: 0 off, 1 fsr1 */
+    int                   video_fsr_sharpness = 90;  /* [video] fsr_sharpness 0..100 */
     bool                  video_pgxp_color_correction = false;
     int                   video_pgxp_seam = 0;
     double                video_pgxp_depth_threshold = 4096.0;
@@ -1526,6 +1528,12 @@ struct GameConfig {
     // width+margin; interior bounds (mirrors, split-screen halves) stay
     // vanilla. Empty by default; identity at 4:3; regen required.
     std::vector<uint32_t> ws_cull_clip_edge_x_load_sites;
+    // [widescreen.cull] sxy_read_sites -- `mfc2 rt, SXY0..SXYP` whose packed
+    // word only feeds a trivial all-vertices screen-extent reject (an AND fold
+    // tested against sign / >= width bits). While revealed an X in [-m, 0)
+    // reads as 0 and one in [W, W+m) as W-1 (W = clip_edge_width). Empty by
+    // default; identity at 4:3; regen required.
+    std::vector<uint32_t> ws_cull_sxy_read_sites;
     // [widescreen.cull] clip_edge_width -- the screen width a right-edge clip
     // bound equals. 0 = the first screen_w_imms entry (0x140 by default).
     uint32_t ws_cull_clip_edge_width = 0;

@@ -3,7 +3,7 @@ id = "psx.enhancement.image-filtering"
 version = "1.0.0"
 name = "Image Filtering"
 author = "psxrecomp"
-description = "Picture filtering and dithering: smooth or sharp window scaling, texture filtering, FMV filtering and OpenGL dithering. Presentation only: the game runs exactly the same, and in netplay each player keeps their own choice."
+description = "Picture filtering and dithering: smooth or sharp window scaling, texture filtering, FMV filtering, OpenGL dithering and FSR 1 upscaling. Presentation only: the game runs exactly the same, and in netplay each player keeps their own choice."
 resolver = "declarative"
 save_compatibility = "shared"
 
@@ -121,6 +121,39 @@ label = "Native (PS1)"
 [[option.choice]]
 value = "fine"
 label = "Fine"
+
+[[option]]
+feature = "image-filtering"
+id = "upscaling"
+label = "Upscaling"
+description = "OpenGL only. FSR 1 (AMD FidelityFX Super Resolution 1) scales a picture rendered below the window size up with edge-aware reconstruction and sharpening, instead of plain smoothing. Useful with a lower Internal Resolution on slower GPUs. It only engages while the rendered picture is smaller than the window."
+group = "Visual"
+type = "choice"
+default = "default"
+
+[[option.choice]]
+value = "default"
+label = "Game default"
+
+[[option.choice]]
+value = "off"
+label = "Off"
+
+[[option.choice]]
+value = "fsr1"
+label = "FSR 1"
+
+[[option]]
+feature = "image-filtering"
+id = "fsr_sharpness"
+label = "FSR sharpness (%)"
+description = "Sharpening after the FSR 1 upscale. 100 is the strongest; 90 is AMD's default."
+group = "Visual"
+type = "integer"
+min = 0
+max = 100
+step = 1
+default = 90
 
 [[plugin]]
 feature = "image-filtering"
