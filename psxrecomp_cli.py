@@ -2297,6 +2297,9 @@ def cmd_ensure_toolchain(args: argparse.Namespace, progress: ProgressReporter) -
             download=want_download,
             min_version=min_version,
             log=progress.log,
+            # An explicit ensure-toolchain is the player's request for the
+            # portable pack, also on Linux/macOS without native tools.
+            portable_consent=True,
         )
     except Exception as exc:  # noqa: BLE001
         progress.error(str(exc), code=EXIT_ERROR)

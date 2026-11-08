@@ -939,6 +939,37 @@ def download_latest_pack(
         )
 
 
+_NATIVE_TOOL_GROUPS = (("cmake",), ("ninja",), ("python3", "python"),
+                       ("cc", "gcc", "clang"), ("c++", "g++", "clang++"))
+
+
+def native_build_tools() -> tuple[Optional[Path], str]:
+    """(bin dir of the first native tool, "") when every native build tool
+    runs, else (None, "<first missing group>"). Linux/macOS only."""
+    resolved = []
+    for names in _NATIVE_TOOL_GROUPS:
+        command = next(filter(None, (shutil.which(name) for name in names)), None)
+        ok = False
+        if command:
+            try:
+                result = subprocess.run([command, "--version"], capture_output=True,
+                                        text=True, timeout=30, check=False)
+                ok = result.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+        if not ok:
+            return None, "/".join(names)
+        resolved.append(command)
+    return Path(resolved[0]).parent, ""
+
+
+def portable_download_opted_in() -> bool:
+    """RETCOMM_TOOLCHAIN_DOWNLOAD=1 lets setup/rebuild download the portable
+    pack on Linux/macOS when native tools are missing."""
+    return os.environ.get("RETCOMM_TOOLCHAIN_DOWNLOAD", "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
 def ensure_toolchain(
     project_root: Optional[Path] = None,
     *,
@@ -947,6 +978,7 @@ def ensure_toolchain(
     repo: str = DEFAULT_REPO,
     min_version: str = "",
     log=None,
+    portable_consent: bool = False,
 ) -> Path:
     """Return usable toolchain *bin* directory, installing if requested.
 
@@ -957,28 +989,34 @@ def ensure_toolchain(
     a stamp file pointing at that pack.
     """
     if not sys_platform_is_windows() and from_zip is None:
-        # Setup/rebuild on Linux and macOS uses native tools. Do not turn a
-        # missing dependency into an unsolicited portable-pack download.
-        groups = (("cmake",), ("ninja",), ("python3", "python"),
-                  ("cc", "gcc", "clang"), ("c++", "g++", "clang++"))
-        resolved = []
-        for names in groups:
-            command = next(filter(None, (shutil.which(name) for name in names)), None)
-            if command:
-                try:
-                    result = subprocess.run([command, "--version"], capture_output=True,
-                                            text=True, timeout=30, check=False)
-                    if result.returncode == 0:
-                        resolved.append(command)
-                        continue
-                except (OSError, subprocess.SubprocessError):
-                    pass
-            raise RuntimeError("Native build tools are missing or unusable: {}. Install CMake, "
-                               "Ninja, Python 3 and C/C++ compilers with your package manager."
-                               .format("/".join(names)))
+        # Setup/rebuild on Linux and macOS uses native tools when they are all
+        # present. Without them, a portable pack the player already installed
+        # (setup wizard, `ensure-toolchain`) is used; downloading one needs the
+        # player's consent: portable_consent (explicit `ensure-toolchain`) or
+        # RETCOMM_TOOLCHAIN_DOWNLOAD=1. A missing dependency is never turned
+        # into an unsolicited download.
+        native, missing = native_build_tools()
+        if native is not None:
+            if log:
+                log("Using native build tools on PATH")
+            return native
+        need_unix = min_version or default_min_version()
+        cached = resolve_toolchain_bin(project_root, min_version=need_unix)
+        if cached and toolchain_bin_runs(cached, log=log):
+            if project_root is not None:
+                write_toolchain_stamp(project_root, cached)
+            activate_toolchain_bin(cached, log=log)
+            return cached
+        if not (download and (portable_consent or portable_download_opted_in())):
+            raise RuntimeError(
+                "Native build tools are missing or unusable: {}. Install CMake, "
+                "Ninja, Python 3 and C/C++ compilers with your package manager, "
+                "or install the portable cmake-clang-v1 pack (setup wizard: "
+                "\"Download latest portable toolchain\"; CLI: psxrecomp_cli.py "
+                "ensure-toolchain).".format(missing))
         if log:
-            log("Using native build tools on PATH")
-        return Path(resolved[0]).parent
+            log("Native build tools missing ({}); installing the portable "
+                "pack as requested".format(missing))
 
     need = min_version or default_min_version()
     if is_windows_store_python() and log:

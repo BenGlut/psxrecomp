@@ -361,17 +361,40 @@ class NativeToolchainTests(unittest.TestCase):
     def test_host_native_guards_precede_cache_and_download_paths(self):
         source = (ROOT / "host/psxrecomp_codegen_host.c").read_text(encoding="utf-8")
         for start, native, portable in (
-                ("static void activate_toolchain_path(void)", "return;", "if (!resolve_toolchain_bin"),
-                ("static int host_toolchain_is_ready(void)", "return host_system_toolchain_ready();", "migrate_legacy_psxrecomp_toolchain();"),
-                ("static int host_ensure_toolchain_with_progress(", "if (host_system_toolchain_ready())", "migrate_legacy_psxrecomp_toolchain();")):
+                ("static void activate_toolchain_path(void)", "if (posix_native_tools_preferred())", "if (!resolve_toolchain_bin"),
+                ("static int find_cmake(char* out, size_t cap)", "if (posix_native_tools_preferred())", "if (resolve_toolchain_bin"),
+                ("static int host_toolchain_is_ready(void)", "if (host_system_toolchain_ready())", "migrate_legacy_psxrecomp_toolchain();"),
+                ("static int host_ensure_toolchain_with_progress(", "if (!force && host_system_toolchain_ready())", "migrate_legacy_psxrecomp_toolchain();")):
             body = source[source.index(start):]
             self.assertLess(body.index("#if !defined(_WIN32)"), body.index(native))
             self.assertLess(body.index(native), body.index(portable))
-        body = source[source.index("static int host_system_toolchain_ready(void)"):
+        body = source[source.index("static int host_system_toolchain_ready(void) {"):
                       source.index("/* True when pack bin/ can compile+link")]
         for tool in ("cmake", "ninja", "python3", "cc", "c++"):
             self.assertIn('find_on_path("' + tool + '"', body)
         self.assertIn("xcode-select -p", body)
+
+    def test_host_install_destination_honors_cache_override(self):
+        source = (ROOT / "host/psxrecomp_codegen_host.c").read_text(encoding="utf-8")
+        body = source[source.index("static int preferred_toolchain_cache_root(char* out, size_t cap)"):]
+        body = body[:body.index("\n}\n")]
+        self.assertLess(body.index('getenv("RETCOMM_TOOLCHAIN_CACHE")'),
+                        body.index("collect_toolchain_cache_bases"))
+
+    def test_host_posix_pack_activation_stops_native_reprobe(self):
+        source = (ROOT / "host/psxrecomp_codegen_host.c").read_text(encoding="utf-8")
+        body = source[source.index("static int posix_native_tools_preferred(void)"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("!g_posix_pack_activated", body)
+        body = source[source.index("static void activate_toolchain_path(void)"):]
+        self.assertLess(body.index("if (!resolve_toolchain_bin"), body.index("g_posix_pack_activated = 1;"))
+
+    def test_host_rebuild_fallback_never_downloads_on_posix(self):
+        source = (ROOT / "host/psxrecomp_codegen_host.c").read_text(encoding="utf-8")
+        body = source[source.index("static int host_ensure_toolchain(RecompLauncherCPrepareProgressFn"):]
+        body = body[:body.index("\n}\n")]
+        posix = body[body.index("#else"):body.index("#endif")]
+        self.assertIn("host_ensure_toolchain_with_progress(0,", posix)
 
     def test_posix_uses_native_probes_and_never_touches_pack_cache_or_network(self):
         for platform in ("linux", "darwin"):
@@ -387,12 +410,46 @@ class NativeToolchainTests(unittest.TestCase):
     def test_posix_missing_and_broken_tools_fail_without_download(self):
         for broken in (False, True):
             with self.subTest(broken=broken), \
+                 mock.patch.dict(toolchain_pack.os.environ, {"RETCOMM_TOOLCHAIN_DOWNLOAD": ""}), \
                  mock.patch.object(toolchain_pack, "sys_platform_is_windows", return_value=False), \
                  mock.patch.object(toolchain_pack.shutil, "which", return_value="/native/cmake" if broken else None), \
                  mock.patch.object(toolchain_pack.subprocess, "run", return_value=types.SimpleNamespace(returncode=1)), \
+                 mock.patch.object(toolchain_pack, "resolve_toolchain_bin", return_value=None), \
+                 mock.patch.object(toolchain_pack, "download_latest_pack", side_effect=AssertionError("downloaded")), \
                  mock.patch.object(toolchain_pack, "migrate_legacy_psxrecomp_cache", side_effect=AssertionError("touched cache")):
                 with self.assertRaisesRegex(RuntimeError, "package manager"):
                     toolchain_pack.ensure_toolchain(download=True)
+
+    def test_posix_without_native_tools_reuses_installed_pack(self):
+        binary = Path("fixture-pack/bin")
+        with mock.patch.object(toolchain_pack, "sys_platform_is_windows", return_value=False), \
+             mock.patch.object(toolchain_pack.shutil, "which", return_value=None), \
+             mock.patch.object(toolchain_pack, "resolve_toolchain_bin", return_value=binary), \
+             mock.patch.object(toolchain_pack, "toolchain_bin_runs", return_value=True), \
+             mock.patch.object(toolchain_pack, "download_latest_pack", side_effect=AssertionError("downloaded")), \
+             mock.patch.object(toolchain_pack, "activate_toolchain_bin") as activate:
+            self.assertEqual(toolchain_pack.ensure_toolchain(download=False), binary)
+            activate.assert_called_once_with(binary, log=None)
+
+    def test_posix_downloads_pack_only_with_consent(self):
+        for consent, env in ((True, ""), (False, "1")):
+            with self.subTest(consent=consent, env=env), \
+                 mock.patch.dict(toolchain_pack.os.environ, {"RETCOMM_TOOLCHAIN_DOWNLOAD": env}), \
+                 mock.patch.object(toolchain_pack, "sys_platform_is_windows", return_value=False), \
+                 mock.patch.object(toolchain_pack, "is_windows_store_python", return_value=False), \
+                 mock.patch.object(toolchain_pack.shutil, "which", return_value=None), \
+                 mock.patch.object(toolchain_pack, "resolve_toolchain_bin", return_value=None), \
+                 mock.patch.object(toolchain_pack, "migrate_legacy_psxrecomp_cache"), \
+                 mock.patch.object(toolchain_pack, "heal_broken_toolchain_pointers"), \
+                 mock.patch.object(toolchain_pack, "clear_project_toolchain_stamp"), \
+                 mock.patch.object(toolchain_pack, "download_latest_pack", return_value=Path("fixture-pack")) as download, \
+                 mock.patch.object(toolchain_pack, "unwrap_pack_root", side_effect=lambda root: root), \
+                 mock.patch.object(toolchain_pack, "bin_looks_usable", return_value=True), \
+                 mock.patch.object(toolchain_pack, "toolchain_bin_runs", return_value=True), \
+                 mock.patch.object(toolchain_pack, "activate_toolchain_bin"):
+                self.assertEqual(toolchain_pack.ensure_toolchain(download=True, portable_consent=consent),
+                                 Path("fixture-pack/bin"))
+                download.assert_called_once()
 
     def test_windows_retains_existing_portable_pack_activation(self):
         binary = Path("fixture-pack/bin")

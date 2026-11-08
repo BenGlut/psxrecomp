@@ -701,7 +701,16 @@ static int collect_toolchain_cache_bases(char bases[][1400], int max_n) {
 /* Preferred install root for new downloads (first retcomm cache base). */
 static int preferred_toolchain_cache_root(char* out, size_t cap) {
     char bases[12][1400];
-    int n = collect_toolchain_cache_bases(bases, 12);
+    int n;
+    /* An explicit RETCOMM_TOOLCHAIN_CACHE is the install destination, as in
+     * toolchain_pack.py preferred_install_root(); the "retcomm" path match
+     * below only picks among the default roots. */
+    const char* cache = getenv("RETCOMM_TOOLCHAIN_CACHE");
+    if (cache && cache[0]) {
+        snprintf(out, cap, "%s", cache);
+        return 1;
+    }
+    n = collect_toolchain_cache_bases(bases, 12);
     for (int i = 0; i < n; ++i) {
         if (strstr(bases[i], "retcomm") != NULL) {
             snprintf(out, cap, "%s", bases[i]);
@@ -796,15 +805,39 @@ static int resolve_toolchain_bin(char* out, size_t cap) {
     return 0;
 }
 
+#if !defined(_WIN32)
+static int host_system_toolchain_ready(void);
+
+/* Linux/macOS: complete native tools always win, so a cached portable pack
+ * never shadows them. Only without them does a pack the player installed
+ * (wizard download / zip, ensure-toolchain) get activated. A positive probe is
+ * remembered for the process; a negative one is re-probed so "check tools
+ * again" after a package-manager install sees the native tools -- until a
+ * pack has been put on PATH: from then on the PATH probe would find the
+ * pack's own cmake/clang and mistake them for native tools. */
+static int g_posix_pack_activated = 0;
+
+static int posix_native_tools_preferred(void) {
+    static int native_ok = 0;
+    if (!native_ok && !g_posix_pack_activated && host_system_toolchain_ready())
+        native_ok = 1;
+    return native_ok;
+}
+#endif
+
 static void activate_toolchain_path(void) {
     char pack_root[1400];
     g_toolchain_bin[0] = '\0';
 #if !defined(_WIN32)
     /* A cached portable pack must not shadow Linux/macOS native tools. */
-    return;
+    if (posix_native_tools_preferred())
+        return;
 #endif
     if (!resolve_toolchain_bin(g_toolchain_bin, sizeof(g_toolchain_bin)))
         return;
+#if !defined(_WIN32)
+    g_posix_pack_activated = 1;
+#endif
     /* Pack root (parent of bin/) — Windows cmake-clang-v1 ships zlib here. */
     pack_root[0] = '\0';
     (void)dirname_copy(pack_root, sizeof(pack_root), g_toolchain_bin);
@@ -912,7 +945,8 @@ static int find_cmake(char* out, size_t cap) {
         return 1;
     }
 #if !defined(_WIN32)
-    return find_on_path("cmake", out, cap);
+    if (posix_native_tools_preferred())
+        return find_on_path("cmake", out, cap);
 #endif
     char tc[1100], cand[1200];
     if (resolve_toolchain_bin(tc, sizeof(tc))) {
@@ -3413,7 +3447,10 @@ static int host_toolchain_is_ready(void) {
         return 0;
     g_tc_repair_note[0] = '\0';
 #if !defined(_WIN32)
-    return host_system_toolchain_ready();
+    /* Native tools win; without them a portable pack the player installed
+     * through the wizard (or ensure-toolchain) counts as ready. */
+    if (host_system_toolchain_ready())
+        return 1;
 #endif
     migrate_legacy_psxrecomp_toolchain();
     /* Wizard open: drop broken latest/ before treating the pack as ready. */
@@ -3620,14 +3657,14 @@ static int host_ensure_toolchain_with_progress(
         return 0;
     }
 #if !defined(_WIN32)
+    /* Native tools are used when all of them run. Otherwise fall through to
+     * the portable pack: an installed one is reused, and it is downloaded
+     * only when the player asked for it on the wizard's toolchain page
+     * (download != 0); the rebuild fallback passes 0 here. */
     if (on_progress)
         on_progress(progress_ctx, 0.02f, "Checking native build tools…");
-    if (host_system_toolchain_ready())
+    if (!force && host_system_toolchain_ready())
         return 1;
-    snprintf(err_msg, err_cap,
-             "Native build tools are missing. Install CMake, Ninja, Python 3, "
-             "and C/C++ compilers with your package manager, then check tools again.");
-    return 0;
 #endif
     migrate_legacy_psxrecomp_toolchain();
     activate_toolchain_path();
@@ -3705,9 +3742,17 @@ static int host_ensure_toolchain_with_progress(
         return 0;
     }
 
+#if !defined(_WIN32)
+    snprintf(err_msg, err_cap,
+             "Native build tools are missing and no portable toolchain is "
+             "installed. Install CMake, Ninja, Python 3 and C/C++ compilers "
+             "with your package manager, or enable \"Download latest portable "
+             "toolchain\" (or pick a cmake-clang-v1 zip) on the toolchain page.");
+#else
     snprintf(err_msg, err_cap,
              "No portable toolchain found. Enable automatic download, pick a "
              "cmake-clang-v1 zip, or set RETCOMM_TOOLCHAIN_DIR.");
+#endif
     return 0;
 }
 
@@ -3715,8 +3760,16 @@ static int host_ensure_toolchain_with_progress(
 static int host_ensure_toolchain(RecompLauncherCPrepareProgressFn on_progress,
                                  void* progress_ctx, char* err_msg,
                                  size_t err_cap) {
+#if defined(_WIN32)
     return host_ensure_toolchain_with_progress(1, NULL, err_msg, err_cap,
                                                on_progress, progress_ctx);
+#else
+    /* Linux/macOS: never download unasked during a rebuild; reuse native
+     * tools or an installed pack (the wizard page is where the player opts
+     * into a download). */
+    return host_ensure_toolchain_with_progress(0, NULL, err_msg, err_cap,
+                                               on_progress, progress_ctx);
+#endif
 }
 
 /* Record the located set in game.toml before Generate reads it.
@@ -4529,8 +4582,17 @@ static void host_selfcheck_or_return(const PsxrecompCodegenHostConfig* cfg,
     {
         int tc_ready;
         g_tc_repair_note[0] = '\0';
-        activate_toolchain_path();
-        tc_ready = host_portable_cmake_ready() && host_system_compiler_ready();
+#if !defined(_WIN32)
+        /* Linux/macOS: native tools, else an installed portable pack. */
+        if (posix_native_tools_preferred())
+            tc_ready = host_system_compiler_ready();
+        else
+#endif
+        {
+            activate_toolchain_path();
+            tc_ready = host_portable_cmake_ready() &&
+                       host_system_compiler_ready();
+        }
         printf(",\n  \"toolchain_ready\": %s", tc_ready ? "true" : "false");
         printf(",\n  \"toolchain_note\": ");
         host_json_str(g_tc_repair_note);
