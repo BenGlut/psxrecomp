@@ -1146,6 +1146,9 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
         if (video.contains("offer_render_pipeline")) {
             rt.video_offer_render_pipeline = toml::find<bool>(video, "offer_render_pipeline");
         }
+        if (video.contains("offer_frame_generation")) {
+            rt.video_offer_frame_generation = toml::find<bool>(video, "offer_frame_generation");
+        }
         if (video.contains("present_thread")) {
             rt.video_present_thread = toml::find<bool>(video, "present_thread");
         }

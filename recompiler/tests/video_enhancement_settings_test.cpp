@@ -659,6 +659,12 @@ int main() {
         p = write_game_toml("ves_player_pipeline_default.toml", "");
         check(PSXRecompV4::load_game_config(p).runtime.video_offer_render_pipeline,
               "legacy titles retain render-pipeline controls");
+        check(!PSXRecompV4::load_game_config(p).runtime.video_offer_frame_generation,
+              "titles hide the Smooth motion row unless they opt in");
+        fs::remove(p);
+        p = write_game_toml("ves_player_frame_gen.toml", "[video]\noffer_frame_generation = true\n");
+        check(PSXRecompV4::load_game_config(p).runtime.video_offer_frame_generation,
+              "title can offer the Smooth motion row");
         fs::remove(p);
     }
     test_fractional_fast_forward();

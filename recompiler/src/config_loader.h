@@ -669,6 +669,11 @@ struct RuntimeConfig {
     // Hide unqualified threading/frame-generation controls in player packages.
     // Existing titles keep their current UI unless they opt out explicitly.
     bool                  video_offer_render_pipeline = true;
+    // offer_frame_generation: show the launcher's "Smooth motion" checkbox
+    // ([video] frame_generation as the player's choice, with the render
+    // thread). Off by default: the row stays hidden unless a title has
+    // checked frame generation on its own draw code (docs/FRAME_GENERATION.md).
+    bool                  video_offer_frame_generation = false;
     // [launcher] quick_controls: show the Quick Mods card next to the memory
     // cards on the launcher dashboard. Off by default.
     bool                  launcher_quick_controls = false;

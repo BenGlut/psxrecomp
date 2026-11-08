@@ -12,6 +12,15 @@ frame_generation = true
 frame_generation_method = "redraw"
 ```
 
+The launcher's "Smooth motion" checkbox (the player's `frame_generation`,
+saved to settings.toml; it needs Render thread) is hidden unless the title
+offers it once frame generation has been checked on its draw code:
+
+```toml
+[video]
+offer_frame_generation = true   # default false
+```
+
 `frame_generation_method` (`PSX_FRAME_GEN_METHOD=redraw|reprojection`
 overrides it for one run):
 

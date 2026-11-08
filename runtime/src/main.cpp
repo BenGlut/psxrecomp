@@ -1339,12 +1339,16 @@ extern "C" void psx_mod_set_texture_filter(int mode) {
  * applies. (The Sample rate row is the profile's hide_audio_freq, which a
  * GameInfo cannot clear: an older recomp-ui still draws it, and the runtime
  * ignores what it returns.) */
+/* [video] offer_frame_generation: the title shows the Smooth motion row. */
+static bool          g_offer_frame_generation = false;
 static void psx_launcher_hide_mod_owned_rows(RecompLauncherCGameInfo* gi) {
 #ifdef RECOMP_LAUNCHER_HAS_VSYNC_VRR
     gi->has_vsync_vrr = 1;
 #endif
 #ifdef RECOMP_LAUNCHER_HAS_FRAME_GENERATION_HIDDEN
-    gi->frame_generation_hidden = 1;
+    /* Hidden unless the title opts in: frame generation is checked per title
+     * (docs/FRAME_GENERATION.md), so an untested title offers no row. */
+    gi->frame_generation_hidden = g_offer_frame_generation ? 0 : 1;
 #endif
     gi->has_supersampling = 0;       /* Internal Resolution (and the legacy
                                       * Supersampling cycle) */
@@ -18293,6 +18297,7 @@ int main(int argc, char** argv) {
                 gc.runtime.video_texture_window_batching ? 1 : 0);
             g_render_thread = gc.runtime.video_render_thread ? 1 : 0;
             g_offer_render_pipeline = gc.runtime.video_offer_render_pipeline;
+            g_offer_frame_generation = gc.runtime.video_offer_frame_generation;
             g_launcher_quick_controls = gc.runtime.launcher_quick_controls;
             g_frame_generation = gc.runtime.video_frame_generation ? 1 : 0;
             g_frame_generation_method = gc.runtime.video_frame_generation_method;
