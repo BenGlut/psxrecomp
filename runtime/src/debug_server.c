@@ -9572,6 +9572,19 @@ static void handle_display_aspect(int id, const char *json) {
     send_fmt("{\"id\":%d,\"ok\":true,\"num\":%d,\"den\":%d,\"adaptive\":%d}",id,num,den,adaptive!=0);
 }
 
+/* mtap_dual [polls=N]: deferred second multitap (experiment). Without polls:
+ * report; polls=0 attaches now; polls=N attaches after N more Port-1 polls. */
+extern void sio_set_dual_hold(int polls);
+extern int  sio_get_dual_hold(void);
+extern int  sio_get_dual_active(void);
+extern int  sio_get_multitap(void);
+static void handle_mtap_dual(int id, const char *json) {
+    int n = json_get_int(json, "polls", -1);
+    if (n >= 0) sio_set_dual_hold(n);
+    send_fmt("{\"id\":%d,\"ok\":true,\"hold_polls\":%d,\"multitap\":%d,\"dual\":%d}", id,
+             sio_get_dual_hold(), sio_get_multitap(), sio_get_dual_active());
+}
+
 extern int psx_debug_window_size(int w, int h);
 static void handle_window_size(int id, const char *json) {
     int w = json_get_int(json, "w", -1), h = json_get_int(json, "h", -1);
@@ -16574,6 +16587,7 @@ static const CmdEntry s_commands[] = {
     { "gpu_timeline",      handle_gpu_timeline },
     { "nclip_stats",       handle_nclip_stats },
     { "frame_perf",        handle_frame_perf },
+    { "mtap_dual",         handle_mtap_dual },
     { "batch_sites",       handle_batch_sites },
     { "post_aa",           handle_post_aa },
     { "upscaler",          handle_upscaler },
