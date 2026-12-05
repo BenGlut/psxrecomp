@@ -7,7 +7,7 @@
 #include "cdrom_test_latency.h"
 /* Byte size of the trailing CDF7 snapshot section (tag + held flag, see
  * cdrom_snap_emit); the CDF6 pickup window ends just before it. */
-#define CDROM_SNAP_CDF7_BYTES (5u + 8u) /* CDF7 hold flag + CDF8 command latency, the trailing sections */
+#define CDROM_SNAP_CDF7_BYTES (5u + 8u + 9u) /* CDF7 hold flag, CDF8 command latency, CDF9 pickup: the trailing sections */
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
@@ -173,7 +173,7 @@ static void snapshot_keeps_pickup_relative(void) {
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 
     /* An impossible window is rejected before the controller changes. */
-    memset(wire + size - CDROM_SNAP_CDF7_BYTES - 4, 0x7f, 4);
+    memset(wire + size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES - 4, 0x7f, 4);
     CHECK(!cdrom_snapshot_validate(wire, size));
     CHECK(!cdrom_snapshot_read(wire, size));
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
@@ -228,16 +228,16 @@ static void snapshot_keeps_command_latency(void) {
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 
     /* A latency longer than any command's is rejected. */
-    memset(wire + size - 4, 0x7f, 4);
+    memset(wire + size - CDROM_SNAP_CDF8_BYTES - 4, 0x7f, 4);
     CHECK(!cdrom_snapshot_validate(wire, size));
 
     /* A CDF6 state carries no latency: its queued command runs as soon as no
      * INT blocks it, as it did in the runtime that saved it. */
     memcpy(wire, after, size);
-    CHECK(cdrom_snapshot_validate(wire, size - CDROM_SNAP_CDF7_BYTES));
+    CHECK(cdrom_snapshot_validate(wire, size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES));
     setup();
     psx_cycle_count = 0;
-    CHECK(cdrom_snapshot_read(wire, size - CDROM_SNAP_CDF7_BYTES));
+    CHECK(cdrom_snapshot_read(wire, size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES));
     CHECK(queued_cmd.pending && queued_due_cyc == 0);
     cdrom_advance(0);
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
