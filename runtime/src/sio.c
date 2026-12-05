@@ -19,6 +19,7 @@
 #include "memcard.h"
 #include "debug_server.h"
 #include "event_ring.h"
+#include "mdec.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -199,13 +200,50 @@ static int sio_multitap_active(void) {
 #endif
 }
 
+/* Deferred second multitap (experiment). With two taps from power-on, the
+ * longer pad poll lands in the CD/MDEC window of the intro FMV and the intro
+ * freezes (black screen). The second tap therefore stays unplugged (Port 2
+ * behaves like the single-tap build) until:
+ *   PSX_MTAP_DUAL_AFTER=fmv  the first FMV has played and MDEC has been idle
+ *                             for 1 s (intro finished or skipped);
+ *   PSX_MTAP_DUAL_AFTER=N    N pad polls on Port 1 have happened;
+ *   unset or 0               never held: dual from power-on (stock).
+ * sio_set_dual_hold() changes it at run time (debug command mtap_dual). */
+#define SIO_DUAL_HOLD_FMV (-2)
+static int sio_dual_hold_polls = -1;   /* -1: not read yet; 0: dual active */
+static void sio_dual_hold_init(void) {
+    if (sio_dual_hold_polls == -1) {
+        const char *e = getenv("PSX_MTAP_DUAL_AFTER");
+        if (e && strcmp(e, "fmv") == 0) {
+            sio_dual_hold_polls = SIO_DUAL_HOLD_FMV;
+        } else {
+            sio_dual_hold_polls = e ? atoi(e) : 0;
+            if (sio_dual_hold_polls < 0) sio_dual_hold_polls = 0;
+        }
+    }
+}
+
 /* Dual SCPH-1070 when the build can host 8 pads. */
 static int sio_dual_multitap(void) {
 #if PSX_MAX_PLAYERS >= 8
-    return sio_multitap_enabled;
+    sio_dual_hold_init();
+    return sio_multitap_enabled && sio_dual_hold_polls == 0;
 #else
     return 0;
 #endif
+}
+
+void sio_set_dual_hold(int polls) {
+    sio_dual_hold_polls = polls < 0 ? 0 : polls;
+}
+
+int sio_get_dual_hold(void) {
+    sio_dual_hold_init();
+    return sio_dual_hold_polls;
+}
+
+int sio_get_dual_active(void) {
+    return sio_dual_multitap();
 }
 
 static int mtap_slot_a_logical(void) {
@@ -1366,6 +1404,14 @@ static void pad_process_byte(uint8_t tx_byte) {
     case PAD_WAIT_ACCESS:
         pad_current_cmd = tx_byte;
         pad_response_idx = 1;
+        if (tx_byte == 0x42 && selected_slot == 0) {
+            sio_dual_hold_init();
+            if (sio_dual_hold_polls > 0)
+                --sio_dual_hold_polls;     /* reaching 0 attaches the second tap */
+            else if (sio_dual_hold_polls == SIO_DUAL_HOLD_FMV &&
+                     mdec_get_decode_count() > 0 && !mdec_recently_active(50))
+                sio_dual_hold_polls = 0;   /* intro FMV over: attach */
+        }
         if (selected_slot >= 0 && selected_slot <= 1)
             mtap_req_this[selected_slot] = 0;
         /* SCPH-1070 method 1: only when address was 01h AND a prior transfer

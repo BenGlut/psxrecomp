@@ -135,6 +135,9 @@ int  sio_pad_on_multitap(int logical_slot);
  * settings.toml / lobby match_caps may enable this. */
 void sio_set_multitap_analog(int enabled);
 int  sio_get_multitap_analog(void);
+void sio_set_dual_hold(int polls);   /* deferred second multitap (experiment) */
+int  sio_get_dual_hold(void);
+int  sio_get_dual_active(void);
 
 /* Update pad button state. Buttons use PS1 convention: 0=pressed, 1=released.
    Bit layout: SELECT, L3, R3, START, UP, RIGHT, DOWN, LEFT,
