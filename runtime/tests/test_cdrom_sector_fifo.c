@@ -326,9 +326,9 @@ static void snapshot_setloc_and_paused_head(void) {
     /* CDF2 states remain readable and retain the paused drive position. */
     exec_command(0x09);ack();
     PstW writer;pst_w_init(&writer,wire,size);
-    CHECK(cdrom_snap_emit(&writer,1) && writer.written==size-6);
+    CHECK(cdrom_snap_emit(&writer,1) && writer.written==size-14);
     read_sec=9;
-    CHECK(cdrom_snapshot_read(wire,size-6));
+    CHECK(cdrom_snapshot_read(wire,size-14));
     exec_command(0x06);
     CHECK(msf_to_lba(read_min,read_sec,read_sect)==151);
     free(wire);
@@ -353,6 +353,66 @@ static void snapshot_stream_identity(void) {
     CHECK(cdrom_get_stream_start_lba()==-1);
 }
 
+/* A command queued behind an unacknowledged INT1 starts only after the ack
+ * plus the controller's reaction time, so the ISR that acked the INT1 can
+ * still request (BFRD) and DMA the sector it announced. Running the queued
+ * ReadS inside the ack store cleared that sector first. */
+static void queued_read_keeps_acked_sector(void) {
+    setup();
+    param_fifo[0]=0; param_fifo[1]=4; param_fifo[2]=0; param_count=3;
+    exec_command(0x02); ack();              /* Setloc 150 */
+    sector();                               /* INT1 for 100 still visible */
+    CHECK(irq_flag == CDIRQ_DATA_READY);
+    cdrom_write(0x1f801800, 0);
+    cdrom_write(0x1f801801, 0x1B);          /* ReadS written behind it */
+    CHECK(queued_cmd.pending && (cdrom_read(0x1f801800) & 0x80));
+    ack();
+    CHECK(queued_cmd.pending && reading);
+    CHECK(msf_to_lba(read_min, read_sec, read_sect) == 101);
+    request(); drain(100, 512);             /* the acked sector is intact */
+    CHECK(!cdrom_dma_ready());
+
+    /* A savestate inside the wait keeps the remaining delay. */
+    psx_cycle_count += 700;
+    const uint32_t size = cdrom_snapshot_bytes();
+    uint8_t *wire = malloc(size);
+    CHECK(wire);
+    cdrom_snapshot_write(wire);
+    CHECK(cdrom_snapshot_validate(wire, size));
+    setup();
+    psx_cycle_count = 5; /* restore at a different cycle origin */
+    CHECK(cdrom_snapshot_read(wire, size));
+    CHECK(queued_cmd.pending && queued_cmd_due == 5 + CDROM_QUEUED_CMD_ACK_DELAY - 700);
+    free(wire);
+
+    psx_cycle_count = queued_cmd_due - 1;
+    cdrom_advance(0);
+    CHECK(queued_cmd.pending && msf_to_lba(read_min, read_sec, read_sect) == 101);
+    psx_cycle_count++;
+    cdrom_advance(0);
+    CHECK(!queued_cmd.pending && reading && read_cmd == 0x1B);
+    CHECK(irq_flag == CDIRQ_ACK && msf_to_lba(read_min, read_sec, read_sect) == 150);
+
+    /* A new INT during the wait restarts it from that INT's ack. */
+    setup(); sector();
+    cdrom_write(0x1f801800, 0);
+    cdrom_write(0x1f801801, 0x09);          /* Pause behind INT1 */
+    ack();
+    psx_cycle_count += 1000;
+    cdrom_advance(0);
+    CHECK(queued_cmd.pending && queued_cmd_due);
+    read_delay = 0; process_read_stream(0); /* next INT1 before the start */
+    cdrom_advance(0);
+    CHECK(irq_flag == CDIRQ_DATA_READY && queued_cmd.pending && !queued_cmd_due);
+    psx_cycle_count += CDROM_QUEUED_CMD_ACK_DELAY;
+    cdrom_advance(0);
+    CHECK(queued_cmd.pending);
+    ack();
+    psx_cycle_count += CDROM_QUEUED_CMD_ACK_DELAY;
+    cdrom_advance(0);
+    CHECK(!queued_cmd.pending && !reading);
+}
+
 int main(void) {
     resident_header_cursor_and_restore();
     resident_declines_atomically();
@@ -366,6 +426,7 @@ int main(void) {
     snapshot_between_request_and_dma();
     snapshot_pending_deadline();
     snapshot_stream_identity();
+    queued_read_keeps_acked_sector();
     puts("PASS: CD FIFO latching, pending IRQ, DMA continuation, and state compatibility");
     return 0;
 }

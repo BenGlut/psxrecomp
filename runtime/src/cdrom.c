@@ -746,6 +746,9 @@ typedef struct {
     int pending;
 } QueuedCmd;
 static QueuedCmd queued_cmd;
+/* Absolute cycle at which a queued command may start, or 0 while the IRQ that
+ * holds it back is still unacknowledged (see try_execute_queued_command). */
+static uint64_t queued_cmd_due;
 
 static void exec_command(uint8_t cmd);
 
@@ -2063,8 +2066,37 @@ static void cd_bisect_cmd_log(const char *kind, uint8_t cmd,
     fflush(stderr);
 }
 
+/* A command written while an INT is unacknowledged waits for that ack, and
+ * then for the controller to notice it: it never runs inside the guest's ack
+ * store. Beetle holds its command counter at CDCReadyReceiveCounter, which a
+ * raised IRQ sets to 2000 cycles and which drains only while no IRQ is
+ * pending (cdc.c PS_CDC_Update / PS_CDC_WriteIRQ); DuckStation deactivates the
+ * command event while an interrupt is pending and restarts its full ack delay
+ * when it is cleared (cdrom.cpp UpdateCommandEvent). Each new INT restarts the
+ * wait.
+ *
+ * Running the command inside the ack store let a queued ReadS clear the
+ * sector buffers before the ISR that had just acked the previous sector's
+ * INT1 could request that sector (BFRD) and DMA it. The SDK's CdGetSector then
+ * spins on DRQSTS through the whole seek and starts its DMA the instant the
+ * next sector arrives, while the following ISR resets the data FIFO under
+ * that DMA. Micro Maniacs loses the first frame of its intro movie this way
+ * (MDEC waits forever on 319 of 320 macroblocks) whenever the pad polling
+ * shifts the old stream's last sector between Setmode and ReadS, as two
+ * multitaps do. */
+#define CDROM_QUEUED_CMD_ACK_DELAY 2000
+
 static void try_execute_queued_command(void) {
-    if (!queued_cmd.pending || irq_flag != 0) return;
+    if (!queued_cmd.pending) return;
+    if (irq_flag != 0) {
+        queued_cmd_due = 0;
+        return;
+    }
+    if (queued_cmd_due == 0) {
+        queued_cmd_due = psx_cycle_count + CDROM_QUEUED_CMD_ACK_DELAY;
+        return;
+    }
+    if (psx_cycle_count < queued_cmd_due) return;
 
     uint8_t cmd = queued_cmd.cmd;
     int count = queued_cmd.param_count;
@@ -2078,12 +2110,15 @@ static void try_execute_queued_command(void) {
     queued_cmd.cmd = 0;
     queued_cmd.param_count = 0;
     memset(queued_cmd.params, 0, sizeof(queued_cmd.params));
+    queued_cmd_due = 0;
 
     exec_command(cmd);
 }
 
 static void queue_or_exec_command(uint8_t cmd) {
-    if (irq_flag == 0) {
+    /* A command still waiting for its start is replaced by the new one (the
+     * controller holds one pending command); it must not be overtaken. */
+    if (irq_flag == 0 && !queued_cmd.pending) {
         exec_command(cmd);
         return;
     }
@@ -2931,6 +2966,7 @@ void cdrom_init(const char* cue_path) {
      * pending.pending=0 / reading=0 and fork the CD digest at dig0. */
     memset(&pending, 0, sizeof(pending));
     memset(&queued_cmd, 0, sizeof(queued_cmd));
+    queued_cmd_due = 0;
     cdrom_clear_pending_dataready();
     read_min = read_sec = read_sect = 0;
     reading = 0;
@@ -3136,6 +3172,11 @@ uint32_t cdrom_cycles_to_irq(uint32_t i_mask) {
         } else if (irq_flag == 0 && 0u < best) {
             best = 0u;
         }
+    }
+    /* Start of a queued command whose blocking INT has been acknowledged. */
+    if (queued_cmd.pending && queued_cmd_due != 0) {
+        uint32_t d = (uint32_t)cycles_until_due(queued_cmd_due);
+        if (d < best) best = d;
     }
     /* Scheduled release of a pended data-ready. */
     if (pending_present_due != 0) {
@@ -3604,6 +3645,10 @@ static int cdrom_snap_emit(PstW *w, int extended) {
             WU(0x34464443u); /* CDF4: Setloc and decoded-header validity */
             W8(setloc_pending);
             W8(last_sector_header_stale);
+            if (extended >= 3) {
+                WU(0x35464443u); /* CDF5: queued command start */
+                WI(queued_cmd_due ? cycles_until_due(queued_cmd_due) + 1 : 0);
+            }
         }
     }
 
@@ -3646,6 +3691,7 @@ static int cdrom_snap_parse(PstR *r, int extended) {
     s_sector_ring[0] = s_data_fifo;
     s_ring_read = s_ring_write = pending_dataready_slot = 0;
     pending_present_due = 0;
+    queued_cmd_due = 0;
 
     RB(last_sector_buffer); RI(last_sector_lba); RI(last_sector_size);
     last_sector_header_stale = 0;
@@ -3679,6 +3725,11 @@ static int cdrom_snap_parse(PstR *r, int extended) {
             RU(u); /* validated CDF4 marker */
             R8(setloc_pending);
             R8(last_sector_header_stale);
+            if (extended >= 3) {
+                RU(u); /* validated CDF5 marker */
+                RI(i);
+                queued_cmd_due = i > 0 ? psx_cycle_count + (uint32_t)(i - 1) : 0;
+            }
         }
     }
 
@@ -3707,7 +3758,8 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
     const uint32_t current = cdrom_snapshot_bytes();
     if (!p) return 0;
     if (len == legacy) return 1;
-    if (len != current && len != current - 6u) return 0; /* CDF4 or CDF2 */
+    /* CDF5, CDF4 (no queued-command start) or CDF2 (no Setloc flags). */
+    if (len != current && len != current - 8u && len != current - 14u) return 0;
     PstR r;
     uint32_t magic;
     int32_t index, pos, size, delay;
@@ -3725,11 +3777,16 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
             size < 0 || size > SECTOR_BUFFER_SIZE || pos < 0 || pos > size)
             return 0;
     }
-    if (len == current) {
+    if (len >= current - 8u) {
         uint8_t pending_loc, stale_header;
         if (!pst_r_u32(&r, &magic) || magic != 0x34464443u ||
             !pst_r_u8(&r, &pending_loc) || pending_loc > 1 ||
             !pst_r_u8(&r, &stale_header) || stale_header > 1) return 0;
+    }
+    if (len == current) {
+        if (!pst_r_u32(&r, &magic) || magic != 0x35464443u ||
+            !pst_r_i32(&r, &delay) || delay < 0 ||
+            delay > CDROM_QUEUED_CMD_ACK_DELAY + 1) return 0;
     }
     return r.p == r.end;
 }
@@ -3737,21 +3794,22 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
 uint32_t cdrom_snapshot_bytes(void) {
     PstW w;
     pst_w_init(&w, NULL, 0);
-    (void)cdrom_snap_emit(&w, 2);
+    (void)cdrom_snap_emit(&w, 3);
     return (uint32_t)w.written;
 }
 void cdrom_snapshot_write(uint8_t *p) {
     PstW w;
     uint32_t n = cdrom_snapshot_bytes();
     pst_w_init(&w, p, n);
-    (void)cdrom_snap_emit(&w, 2);
+    (void)cdrom_snap_emit(&w, 3);
 }
 int cdrom_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!cdrom_snapshot_validate(p, len)) return 0;
     pst_r_init(&r, p, len);
+    const uint32_t current = cdrom_snapshot_bytes();
     const int extended = len == cdrom_snapshot_legacy_bytes() ? 0 :
-                         len == cdrom_snapshot_bytes() ? 2 : 1;
+                         len == current ? 3 : len == current - 8u ? 2 : 1;
     if (!cdrom_snap_parse(&r, extended))
         return 0;
     /* Absolute host deadlines are not on the wire — rebuild from restored
