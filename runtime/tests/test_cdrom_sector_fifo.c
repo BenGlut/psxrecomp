@@ -4,7 +4,7 @@
  * cdrom_snap_emit), used to address fields of the current layout. */
 #define CDROM_SNAP_CDF5_BYTES (4u + sizeof cd_pending_vol + sizeof cd_decode_vol)
 #define CDROM_SNAP_CDF6_BYTES 8u
-#define CDROM_SNAP_CDF7_BYTES 5u
+#define CDROM_SNAP_CDF7_BYTES (5u + 8u) /* CDF7 hold flag + CDF8 command latency, the trailing sections */
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
