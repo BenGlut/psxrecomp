@@ -510,13 +510,17 @@ static void cache_pressure_scene(const char* root) {
         gpu_hd_textures_release_image(&image);if(!composed_key) SDL_Delay(1);
     }
     check(composed_key!=0,"complete composition ready before cache pressure");
-    gr_fill_rect(0,0,16,16,0x03e0);gr_draw_textured_rect(2,2,4,4,0,0,0,0,texture_page);capture();
+    /* A blue clear distinguishes a skipped draw from native green and replacement red. */
+    gr_fill_rect(0,0,16,16,0x7c00);
+    gr_draw_textured_rect(2,2,4,4,0,0,0,0,texture_page);capture();
     GpuHdTextureDiag before,after;gpu_hd_textures_get_diag(&before);
     gpu_hd_textures_toggle_preview();
     check(gpu_hd_textures_native_preview() && gpu_hd_textures_active() && gpu_hd_textures_replacements_enabled(),
           "native preview preserves upload tracking and pack settings");
+    gr_fill_rect(0,0,16,16,0x7c00);
     gr_draw_textured_rect(2,2,4,4,0,0,0,0,texture_page);capture();
-    check(sample(8,8)[1]>200 && sample(8,8)[0]<20,"native draw bypasses the warm GL texture");
+    check(sample(8,8)[1]>200 && sample(8,8)[0]<20 && sample(8,8)[2]<20,
+          "native draw bypasses the warm GL texture");
     check(!gpu_hd_textures_acquire_gl_draw(tp,0,0,parts,0,1,&image),
           "native preview bypasses cached compositions");
     gpu_hd_textures_release_image(&image);
@@ -524,6 +528,7 @@ static void cache_pressure_scene(const char* root) {
           "native preview bypasses CPU-side compositions too");
     gpu_hd_textures_release_image(&image);
     gpu_hd_textures_toggle_preview();
+    gr_fill_rect(0,0,16,16,0x7c00);
     gr_draw_textured_rect(2,2,4,4,0,0,0,0,texture_page);capture();
     gpu_hd_textures_get_diag(&after);
     check(!gpu_hd_textures_native_preview() && sample(8,8)[0]>200 && sample(8,8)[1]<20 &&
