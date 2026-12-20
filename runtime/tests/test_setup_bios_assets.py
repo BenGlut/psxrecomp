@@ -362,6 +362,9 @@ class NativeToolchainTests(unittest.TestCase):
         namespace["resolve_toolchain_bin"].assert_not_called()
 
 
+
+
+
     def test_posix_uses_native_probes_and_never_touches_pack_cache_or_network(self):
         for platform in ("linux", "darwin"):
             with self.subTest(platform=platform), \
@@ -376,12 +379,46 @@ class NativeToolchainTests(unittest.TestCase):
     def test_posix_missing_and_broken_tools_fail_without_download(self):
         for broken in (False, True):
             with self.subTest(broken=broken), \
+                 mock.patch.dict(toolchain_pack.os.environ, {"RETCOMM_TOOLCHAIN_DOWNLOAD": ""}), \
                  mock.patch.object(toolchain_pack, "sys_platform_is_windows", return_value=False), \
                  mock.patch.object(toolchain_pack.shutil, "which", return_value="/native/cmake" if broken else None), \
                  mock.patch.object(toolchain_pack.subprocess, "run", return_value=types.SimpleNamespace(returncode=1)), \
+                 mock.patch.object(toolchain_pack, "resolve_toolchain_bin", return_value=None), \
+                 mock.patch.object(toolchain_pack, "download_latest_pack", side_effect=AssertionError("downloaded")), \
                  mock.patch.object(toolchain_pack, "migrate_legacy_psxrecomp_cache", side_effect=AssertionError("touched cache")):
                 with self.assertRaisesRegex(RuntimeError, "package manager"):
                     toolchain_pack.ensure_toolchain(download=True)
+
+    def test_posix_without_native_tools_reuses_installed_pack(self):
+        binary = Path("fixture-pack/bin")
+        with mock.patch.object(toolchain_pack, "sys_platform_is_windows", return_value=False), \
+             mock.patch.object(toolchain_pack.shutil, "which", return_value=None), \
+             mock.patch.object(toolchain_pack, "resolve_toolchain_bin", return_value=binary), \
+             mock.patch.object(toolchain_pack, "toolchain_bin_runs", return_value=True), \
+             mock.patch.object(toolchain_pack, "download_latest_pack", side_effect=AssertionError("downloaded")), \
+             mock.patch.object(toolchain_pack, "activate_toolchain_bin") as activate:
+            self.assertEqual(toolchain_pack.ensure_toolchain(download=False), binary)
+            activate.assert_called_once_with(binary, log=None)
+
+    def test_posix_downloads_pack_only_with_consent(self):
+        for consent, env in ((True, ""), (False, "1")):
+            with self.subTest(consent=consent, env=env), \
+                 mock.patch.dict(toolchain_pack.os.environ, {"RETCOMM_TOOLCHAIN_DOWNLOAD": env}), \
+                 mock.patch.object(toolchain_pack, "sys_platform_is_windows", return_value=False), \
+                 mock.patch.object(toolchain_pack, "is_windows_store_python", return_value=False), \
+                 mock.patch.object(toolchain_pack.shutil, "which", return_value=None), \
+                 mock.patch.object(toolchain_pack, "resolve_toolchain_bin", return_value=None), \
+                 mock.patch.object(toolchain_pack, "migrate_legacy_psxrecomp_cache"), \
+                 mock.patch.object(toolchain_pack, "heal_broken_toolchain_pointers"), \
+                 mock.patch.object(toolchain_pack, "clear_project_toolchain_stamp"), \
+                 mock.patch.object(toolchain_pack, "download_latest_pack", return_value=Path("fixture-pack")) as download, \
+                 mock.patch.object(toolchain_pack, "unwrap_pack_root", side_effect=lambda root: root), \
+                 mock.patch.object(toolchain_pack, "bin_looks_usable", return_value=True), \
+                 mock.patch.object(toolchain_pack, "toolchain_bin_runs", return_value=True), \
+                 mock.patch.object(toolchain_pack, "activate_toolchain_bin"):
+                self.assertEqual(toolchain_pack.ensure_toolchain(download=True, portable_consent=consent),
+                                 Path("fixture-pack/bin"))
+                download.assert_called_once()
 
     def test_windows_retains_existing_portable_pack_activation(self):
         binary = Path("fixture-pack/bin")
