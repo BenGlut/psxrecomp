@@ -1488,7 +1488,12 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
                                 int lx, int ly, int lw, int lh, int v_flip,
                                 int apply_gamma, int src_scale);
 
+#include "mmv3_hd_backdrop.h"
+static Mmv3Backdrop s_mmv3_map;
+
 static void coh_record(int kind, int x0, int y0, int x1, int y1) {
+    if (s_hd_native_authority)
+        mmv3_backdrop_event(&s_mmv3_map, s_frame_count, kind, x0, y0, x1, y1);
     if (PSX_HAS_DIAGNOSTIC_RINGS) {
         GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];
         e->frame = (uint32_t)s_frame_count;
@@ -3887,6 +3892,7 @@ void gl_renderer_clear_hd_texture_cache(void) {
     memset(s_hd_gl_cache, 0, sizeof(s_hd_gl_cache));
     memset(s_hd_gl_hint, 0, sizeof(s_hd_gl_hint));
     s_hd_gl_cache_bytes = 0; s_tb_hd_tex = 0;
+    memset(&s_mmv3_map, 0, sizeof(s_mmv3_map));
 }
 int gl_renderer_hd_texture_cached(uint64_t key, uint64_t generation,
                                  uint32_t* width, uint32_t* height) {
@@ -5396,7 +5402,28 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         s_tb_n += 3;
         if (isolate) flush_tex_batch();   /* draw this semi prim alone, in submission order */
     }
+    /* Only a real replacement drawn on the full map can opt this
+     * snapshot in. A pack containing just menu text must do nothing. */
+    if (hd_tex && !s_hiw && s_hr_scale > 1 && !s_mask_set && !s_mask_check &&
+        s_area_x1 == 0 && s_area_y1 == 0 && s_area_x2 == 639 && s_area_y2 == 511) {
+        s_mmv3_map.source = 1;
+        s_mmv3_map.hd_frame = s_frame_count;
+    }
     gpu_hd_textures_release_image(&hd);
+    if (base_x == 960 && base_y == 0 && depth == 2 &&
+        s_hd_native_authority && !s_hiw && s_hr_scale > 1 &&
+        !s_mask_check && !s_mask_set && mmv3_restore(&s_mmv3_map)) {
+        /* The last pair of triangles has completed the expansion. The
+         * disjoint source is still intact until the next map redraw. */
+        const int S = s_hr_scale;
+        flush_tex_batch();
+        hr_begin(0);
+        glDisable(GL_SCISSOR_TEST);
+        p_glBlitFramebuffer(640*S, 256*S, 960*S, 512*S, 0, 0, 640*S, 512*S,
+                            GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        hr_end();
+        s_mmv3_map.step = 0;
+    }
 }
 
 /* Draw a flat-colored rect (GEO program) DIRECTLY into the active wide surface
@@ -5585,9 +5612,19 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_scratch_fbo);
     glDisable(GL_SCISSOR_TEST);
-    p_glBlitFramebuffer(sx*S, sy*S, (sx+w)*S, (sy+h)*S,
-                        0, 0, w*S, h*S,
-                        GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    /* The full map is still intact. Filter it directly into the existing
+     * scratch target, then use the normal destination and stencil passes.
+     * The CPU VRAM copy and every guest-visible texel stay native. */
+    const int snapshot = s_hd_native_authority && !s_hiw && S > 1 &&
+        !s_mask_check && !s_mask_set && mmv3_snapshot(&s_mmv3_map, sx, sy, dx, dy, w, h);
+    if (snapshot) {
+        p_glBlitFramebuffer(0, 0, 640*S, 512*S, 0, 0, w*S, h*S,
+                            GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    } else {
+        p_glBlitFramebuffer(sx*S, sy*S, (sx+w)*S, (sy+h)*S,
+                            0, 0, w*S, h*S,
+                            GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
 
@@ -5622,6 +5659,7 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
         s_gpu_dirty = 1;
     coh_record(GL_COH_COPY_SRC, sx, sy, sx + w - 1, sy + h - 1);
     coh_record(GL_COH_COPY,     dx, dy, dx + w - 1, dy + h - 1);
+    if (snapshot) s_mmv3_map.saved = 1;
 }
 
 /* ---- backend vtable wrappers ------------------------------------------- */
