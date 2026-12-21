@@ -9,7 +9,10 @@ int main(void)
     Mmv3TitleRun run = {0};
     int uv[] = {4, 0, 19, 26};
     vram[256 * 1024 + 1] = 4;
+    const uint16_t *populated = vram + 256 * 1024 + 1;
     CHECK(mmv3_title_anchor(16, 27, vram) == 18);
+    CHECK(mmv3_title_anchor(16, 27, populated) == 12);
+    CHECK(mmv3_title_anchor(12, 26, populated) == 11);
     CHECK(mmv3_title_anchor(12, 26, vram) == 24);
     CHECK(mmv3_title_anchor(12, 27, vram) == 13);
     CHECK(mmv3_title_anchor(8, 12, vram) == 0);
@@ -24,6 +27,9 @@ int main(void)
     CHECK(OFFSET(60, 42) == 0);
     CHECK(OFFSET(31, 57) == 0);
     CHECK(mmv3_title_offset(&run, 11, 22, 61, 16, 27, 64, 256, 0, 0, 256, uv, vram) == 0);
+    /* Frame 11 establishes its own phase at x=22, one unit below
+     * frame 10 in 2*(y+top)+x. The next face must use the new phase. */
+    CHECK(mmv3_title_offset(&run, 11, 13, 66, 16, 27, 64, 256, 0, 0, 256, uv, vram) == -0.5f);
     CHECK(mmv3_title_offset(&run, 11, 13, 66, 16, 27, 0, 256, 0, 0, 256, uv, vram) == 0);
     CHECK(mmv3_title_offset(&run, 11, 13, 66, 16, 27, 64, 256, 1, 0, 256, uv, vram) == 0);
     uv[2]--;
