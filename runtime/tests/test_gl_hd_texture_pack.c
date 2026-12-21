@@ -616,6 +616,14 @@ static void mmv3_map_scene(void) {
         glClearColor(1, 0, 0, (float)(1-i));
         glClear(GL_COLOR_BUFFER_BIT);
     }
+    /* Faded grass and a boundary case. Native VRAM drops the low three
+     * bits, even though the full-resolution map still has 8-bit colors. */
+    glScissor(4*S, 0, 2*S, 2*S);
+    glClearColor(12/255.f, 54/255.f, 12/255.f, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glScissor(6*S, 0, 2*S, 2*S);
+    glClearColor(7/255.f, 8/255.f, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
     hr_end();
     mmv3_backdrop_reset(&s_mmv3_map);
     s_mmv3_map.step = 80 * 4; /* last tile completed */
@@ -631,6 +639,10 @@ static void mmv3_map_scene(void) {
     check(p[0] > 200 && !p[1] && p[3] == 255, "MMV3 protected red survives checked draw");
     glReadPixels(S, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
     check(!p[0] && p[1] > 200 && !p[3], "MMV3 writable red accepts checked draw");
+    glReadPixels(2*S, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    check(p[0] == 8 && p[1] == 48 && p[2] == 8, "MMV3 faded map matches native RGB555");
+    glReadPixels(3*S, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    check(!p[0] && p[1] == 8 && p[2] == 248, "MMV3 snapshot truncates instead of rounding");
     hr_end();
 
     mmv3_map_snapshot(0, 0); /* no match */

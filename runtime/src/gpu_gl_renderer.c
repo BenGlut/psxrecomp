@@ -2480,7 +2480,7 @@ static const char *BLIT_FS =
     "#version 330\n"
     "out vec4 frag;\n"
     "uniform sampler2D u_src;\n"
-    "uniform int u_stp_pass;  /* 0=all, 1=bit15=0 only, 2=bit15=1 only */\n"
+    "uniform int u_stp_pass;  /* 0=all, 1=bit15 clear, 2=bit15 set, 3=RGB555 snapshot */\n"
     "uniform int u_maskset;\n"
     "uniform int u_src_div;   /* fragcoord -> src texel divisor (S for native-res\n"
     "                            sources, 1 for hr-res sources) */\n"
@@ -2492,6 +2492,7 @@ static const char *BLIT_FS =
     "  bool stp = c.a >= 0.5;\n"
     "  if (u_stp_pass == 1 && stp) discard;\n"
     "  if (u_stp_pass == 2 && !stp) discard;\n"
+    "  if (u_stp_pass == 3) c.rgb = vec3(ivec3(c.rgb * 255.0 + 0.5) & 248) / 255.0;\n"
     "  frag = vec4(c.rgb, (stp || u_maskset != 0) ? 1.0 : 0.0);\n"
     "}\n";
 
@@ -5193,7 +5194,10 @@ static void mmv3_draw_map_rgb(int divisor) {
     p_glActiveTexture(PSXGL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, s_scratch_tex);
     p_glUniform1i(s_uBlitSrc, 0);
-    p_glUniform1i(s_uBlitPass, 0);
+    /* The native tile reads truncate the already faded map to 5 bits per
+     * channel. Match that step after filtering, without losing HD detail.
+     * Expansion copies the saved colors verbatim. */
+    p_glUniform1i(s_uBlitPass, divisor == 1 ? 3 : 0);
     p_glUniform1i(s_uBlitSrcDiv, divisor);
     p_glUniform2i(s_uBlitSrcOff, 0, 0);
     p_glBindVertexArray(s_blit_vao);
