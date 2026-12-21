@@ -11434,6 +11434,9 @@ static int dyn_apply(int snew) {
         s_hr_alloc = snew;
         s_dyn_stats.hr_reallocs++;
     }
+    /* The scale change is committed, even for an in-place reseed.
+     * Map evidence and partial tile sequences belong to the old surface. */
+    mmv3_backdrop_reset(&s_mmv3_map);
     /*    Reseed at the new scale. */
     dyn_pass_begin(s_dyn_seed_prog, s_hr_fbo, 0, 0, VRAM_W * snew, VRAM_H * snew,
                    s_dyn_tl_tex);

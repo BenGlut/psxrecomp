@@ -593,6 +593,20 @@ static void mmv3_map_scene(void) {
 
     mmv3_map_snapshot(0, 0); /* no match */
     mmv3_map_snapshot(1, 1); /* GL upload refused */
+    /* Interrupt a real expansion. A no-op keeps the snapshot, but a
+     * rebuilt surface must not resume it, even at the original scale. */
+    mmv3_map_snapshot(1, 0);
+    glb_copy_rect(0, 0, 640, 256, 320, 256);
+    glb_copy_rect(640, 256, 960, 0, 34, 130);
+    check(gl_renderer_set_internal_scale_live(S) == S && s_mmv3_map.saved &&
+          s_mmv3_map.expanding && s_mmv3_map.step == 2, "MMV3 same scale keeps expansion");
+    check(gl_renderer_set_internal_scale_live(1) == 1, "MMV3 switch to native scale");
+    check(!s_mmv3_map.saved && !s_mmv3_map.expanding && !s_mmv3_map.step,
+          "MMV3 scale change drops interrupted expansion");
+    check(gl_renderer_set_internal_scale_live(S) == S, "MMV3 restore original scale");
+    glb_copy_rect(640, 256, 960, 0, 34, 130);
+    check(!s_mmv3_map.step, "MMV3 old snapshot cannot restart after rescaling");
+
     mmv3_map_snapshot(1, 0); /* real replacement */
     glb_copy_rect(0, 0, 640, 256, 320, 256);
     for (int y = 0; y < 256; y += 128) {
