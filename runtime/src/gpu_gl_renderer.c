@@ -528,7 +528,7 @@ enum {
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
-    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY
+    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_HD_FRAME
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
  * facade's vram_upload_open, emulation thread), tracked whatever the HD
@@ -1010,6 +1010,7 @@ static void c5_to_float(uint16_t c, float *r, float *g, float *b) {
  * gpu_textured_triangle. */
 static int s_dither_mode = 1, s_dither_bit = 0;
 static int s_prim_shaded = 0, s_prim_rect = 0;
+static Mmv3TitleRun s_mmv3_title;
 /* Added to a geometry vertex's a_col.a (as 2*131072) for an eligible prim. */
 #define GPU_GEO_DITHER_CODE 262144.0f
 static float geo_dither_code(void) {
@@ -1278,6 +1279,12 @@ static void up_add_transfer(int x, int y, int w, int h) {
  * the event following a FLUSH names the trigger. 16 B * 64 Ki = 1 MB. */
 extern uint64_t s_frame_count;  /* defined in debug_server.c */
 
+/* The producer may already be several vblanks ahead during replay. */
+static uint64_t s_rths_hd_frame;
+static uint64_t hd_draw_frame(void) {
+    return rth_replaying() ? s_rths_hd_frame : s_frame_count;
+}
+
 #define GL_COH_RING_CAP PSX_DIAGNOSTIC_RING_CAP(1u << 16)
 static GlCohEvent s_coh_ring[GL_COH_RING_CAP];
 static uint64_t   s_coh_seq = 0;
@@ -1490,6 +1497,8 @@ static void coh_record(int kind, int x0, int y0, int x1, int y1) {
         e->x1 = (int16_t)x1; e->y1 = (int16_t)y1;
         s_coh_seq++;
     }
+    if (kind == GL_COH_FILL || kind == GL_COH_COPY || kind == GL_COH_UPLOAD)
+        s_mmv3_title.valid = 0;
     /* Present damage tracking is not history; it always runs. */
     if (kind == GL_COH_FLUSH || kind == GL_COH_FILL ||
         kind == GL_COH_COPY || kind == GL_COH_DRAW)
@@ -3517,6 +3526,7 @@ static uint64_t s_scene_prims = 0;     /* frame_perf: scene primitives submitted
 static uint64_t s_scene_prims_tex = 0; /* frame_perf: of which textured (vs flat geometry)         */
 static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured, float dy) {
     s_scene_prims++;
+    if (!textured) s_mmv3_title.valid = 0;
     int x0 = xs[0], x1 = xs[0], y0 = ys[0], y1 = ys[0];
     for (int i = 1; i < n; i++) {
         if (xs[i] < x0) x0 = xs[i]; if (xs[i] > x1) x1 = xs[i];
@@ -3868,6 +3878,7 @@ void gl_renderer_clear_hd_texture_cache(void) {
     /* Pack (re)configuration: the render thread must be idle before the
      * session and its replacement textures change. */
     GL_RT_SYNC("clear_hd_texture_cache");
+    s_mmv3_title.valid = 0;
     flush_flat_batch(); flush_tex_batch(); hiw_flush_queue();
     for (int i = 0; i < HD_GL_CACHE_CAP; ++i) {
         if (s_ctx && s_hd_gl_cache[i].texture)
@@ -5266,13 +5277,14 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     /* A rect submits its two triangles consecutively. Share one offset
      * and leave native samples, PGXP and non-rect geometry alone. */
     float title_dy = 0;
-    if (s_prim_rect && s_hd_native_authority && !s_pc_valid && s_hr_scale > 1) {
-        static Mmv3TitleRun title;
+    if (hd_tex && s_prim_rect && !s_pc_valid && s_hr_scale > 1) {
         if (xs[0] < xs[1])
-            title.dy = hd_tex ? mmv3_title_offset(&title, s_frame_count, xs[0], ys[0],
+            s_mmv3_title.dy = mmv3_title_offset(&s_mmv3_title, hd_draw_frame(), xs[0], ys[0],
                 xs[1] - xs[0], ys[2] - ys[0], clut_x, clut_y, depth,
-                base_x, base_y, lim, s_vram) : 0;
-        if (hd_tex) title_dy = title.dy;
+                base_x, base_y, lim, s_vram);
+        if (s_mmv3_title.valid) title_dy = s_mmv3_title.dy;
+    } else {
+        s_mmv3_title.valid = 0;
     }
     mark_prim_dirty(xs, ys, 3, 1 /* textured */, title_dy);
 
@@ -5743,6 +5755,8 @@ static void glb_set_depth_triangle(int enabled, float z0, float z1, float z2) {
     s_pz[0] = z0; s_pz[1] = z1; s_pz[2] = z2;
 }
 static void glb_set_draw_area(int x1,int y1,int x2,int y2) {
+    if (x1 != s_area_x1 || y1 != s_area_y1 || x2 != s_area_x2 || y2 != s_area_y2)
+        s_mmv3_title.valid = 0;
     if (s_depth_used && (x1 != s_area_x1 || y1 != s_area_y1 || x2 != s_area_x2 || y2 != s_area_y2))
         DEPTH_REQUEST_CLEAR(DCLR_AREA);   /* PGXP depth: a new drawing area starts clean */
     flush_flat_batch(); flush_tex_batch(); s_area_x1=x1; s_area_y1=y1; s_area_x2=x2; s_area_y2=y2; sw_set_draw_area(x1,y1,x2,y2); }
@@ -11797,10 +11811,18 @@ static int rth_rec_ints(uint16_t op, uint16_t flags, int n, const int32_t *v) {
     return 1;
 }
 
-/* Native-wide stream state read by the fast-path gate (wide_fast_center_valid)
- * and the backdrop gate; sent whenever it changes, before the call that would
- * first observe the change. */
+/* Send changed stream state before the first call that can observe it.
+ * HD draws need a guest frame even without native-wide or timing queries. */
 static void rth_send_state(void) {
+    static uint64_t last_hd_frame = UINT64_MAX;
+    if (s_hd_native_authority && last_hd_frame != s_frame_count) {
+        void *p = rt_cmd_begin(RTH_HD_FRAME, 0, sizeof(s_frame_count));
+        if (p) {
+            last_hd_frame = s_frame_count;
+            memcpy(p, &last_hd_frame, sizeof(last_hd_frame));
+            rt_cmd_commit();
+        }
+    }
     if (s_rthm_wide_w <= 0) return;
     int flat = gpu_ws_nw_flat_backdrop_enabled() ? 1 : 0;
     int vp = gpu_ws_netplay_local_viewport_width();
@@ -12578,6 +12600,7 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
     case RTH_INTERP_SUSPENDED: gl_renderer_set_interpolation_suspended(v[0]); break;
     case RTH_PRESENT_VRAM:
     case RTH_PRESENT_WIDE: rth_replay_present(c, (const uint8_t *)payload); break;
+    case RTH_HD_FRAME: memcpy(&s_rths_hd_frame, payload, sizeof(s_rths_hd_frame)); break;
     case RTH_STATE:
         if (s_rths_split_width != v[3]) {
             flush_flat_batch(); flush_tex_batch(); hiw_flush_queue();
