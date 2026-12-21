@@ -85,9 +85,18 @@ int main(void)
         CHECK(!map.step && !mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
         mmv3_backdrop_reset(&map);
     }
-    mmv3_map_draw(&map, 39, 432, 16, 622, 78);
+    /* An idle map is still valid at frame 42, even after unrelated writes. */
+    mmv3_map_draw(&map, 1, 432, 16, 622, 78);
+    mmv3_backdrop_event(&map, 41, GL_COH_UPLOAD, 10, 10, 30, 30);
     tiles(&map, 0, 0);
-    CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
+    CHECK(mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
+    mmv3_backdrop_reset(&map);
+    /* Detect rollback from the last observation, even if the sprite
+     * itself was drawn earlier than the restored frame. */
+    mmv3_map_draw(&map, 40, 432, 16, 622, 78);
+    mmv3_backdrop_event(&map, 43, GL_COH_PRESENT, 0, 0, 639, 511);
+    tiles(&map, 0, 0);
+    CHECK(!map.source && !mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
     mmv3_map_draw(&map, 40, 432, 16, 622, 78);
     tiles(&map, 0, 31);
     CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
@@ -124,6 +133,12 @@ int main(void)
     mmv3_backdrop_event(&map, 42, GL_COH_COPY_SRC, 640, 256, 673, 385);
     mmv3_backdrop_event(&map, 42, GL_COH_UPLOAD, 700, 100, 719, 123);
     CHECK(!map.step && map.saved);
+    mmv3_backdrop_event(&map, 43, GL_COH_COPY_SRC, 640, 256, 673, 385);
+    CHECK(map.step == 1 && map.saved);
+    mmv3_backdrop_event(&map, 42, GL_COH_PRESENT, 0, 0, 639, 511);
+    CHECK(!map.saved && !map.step && !map.expanding);
+    map.saved = 1;
+    mmv3_backdrop_event(&map, 42, GL_COH_COPY_SRC, 640, 256, 673, 385);
     mmv3_backdrop_event(&map, 42, GL_COH_UPLOAD, 700, 300, 719, 323);
     CHECK(!map.saved);
     tiles(&map, 1, 0);
