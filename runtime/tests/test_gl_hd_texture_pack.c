@@ -799,6 +799,39 @@ static void side_by_side_scene(const char* root) {
     check(!ready,"identical uploads that do not line up stay native");
 }
 
+/* Reuse the indexed fixture above. Native texels are green, replacement
+ * texels are blue. Keep geometry identical for all three cases. */
+static void mmv3_map_snapshot(int matched, int refuse_upload) {
+    uint16_t indices[16], palette[16] = {0};
+    for (int i = 0; i < 16; ++i) indices[i] = matched ? 0x1111 : 0x3333;
+    palette[1] = palette[3] = 0x03e0;
+    palette[2] = 0x7c00;
+    state();
+    gl_renderer_clear_hd_texture_cache();
+    gr_vram_transfer_in(640, 300, 16, 1, palette);
+    gr_vram_transfer_in(640, 0, 4, 4, indices);
+    gr_set_draw_area(0, 0, 639, 511);
+    /* A decoded match can have valid dimensions yet no usable GL texture. */
+    const int limit = s_gl_max_dim;
+    if (refuse_upload) s_gl_max_dim = 1;
+    gr_draw_textured_rect(32, 32, 16, 4, 0, 0, 640, 300, 10u);
+    gr_draw_textured_rect(560, 464, 16, 4, 0, 0, 640, 300, 10u);
+    s_gl_max_dim = limit;
+    const int hd = matched && !refuse_upload;
+    check(s_mmv3_map.source == (hd ? 2 : 0), "MMV3 only records rendered replacements");
+
+    state();
+    for (int y = 0; y < 512; y += 128) {
+        for (int x = 0; x < 640; x += 32) {
+            glb_copy_rect(x, y, 960, 0, 34, y == 384 ? 128 : 130);
+            glb_draw_textured_rect_scaled(640+x/2, 256+y/2, 16, 64, 0, 0, 32, 128,
+                                          0, 0, (2 << 7) | 15);
+        }
+    }
+    glb_copy_rect(640, 256, 0, 0, 320, 256);
+    check(s_mmv3_map.saved == hd, "MMV3 snapshot requires an HD draw");
+}
+
 /* Exercise the production copy and return path on a synthetic map.
  * Two native pixels have the opposite masks to the filtered HD samples. */
 static void mmv3_map_scene(void) {
@@ -834,10 +867,9 @@ static void mmv3_map_scene(void) {
     check(!p[0] && p[1] > 200 && !p[3], "MMV3 writable red accepts checked draw");
     hr_end();
 
-    /* The checked draw damaged the saved area. Take a fresh snapshot. */
-    state();
-    s_mmv3_map.step = 80 * 4;
-    glb_copy_rect(640, 256, 0, 0, 320, 256);
+    mmv3_map_snapshot(0, 0); /* no match */
+    mmv3_map_snapshot(1, 1); /* GL upload refused */
+    mmv3_map_snapshot(1, 0); /* real replacement */
     glb_copy_rect(0, 0, 640, 256, 320, 256);
     for (int y = 0; y < 256; y += 128) {
         for (int x = 0; x < 320; x += 32) {
@@ -850,6 +882,15 @@ static void mmv3_map_scene(void) {
     }
     check(!s_mmv3_map.saved && !s_mmv3_map.step && s_mmv3_map.expanding,
           "MMV3 expansion consumes the snapshot");
+    hr_begin(0);
+    const int points[][2] = {{36, 34}, {564, 466}};
+    for (int i = 0; i < 2; ++i) {
+        const int x = points[i][0], y = points[i][1];
+        glReadPixels(x*S, y*S, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+        check(p[2] > 200 && p[1] < 20, "MMV3 expansion restores blue HD pixels");
+        check((vram[y*1024+x] & 0x7fff) == 0x03e0, "MMV3 native pixels stay green");
+    }
+    hr_end();
     gl_renderer_restage_vram_after_savestate();
 }
 

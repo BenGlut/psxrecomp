@@ -9,11 +9,11 @@
  * same staging area and draws two triangles. Track this exact sequence
  * as it happens. Release builds have no diagnostic event history. */
 typedef struct {
-    uint64_t frame;
     int x, y, right, bottom;
 } Mmv3MapDraw;
 
 typedef struct {
+    uint64_t frame;
     int source, capacity, saved, expanding, step;
     Mmv3MapDraw *draws;
 } Mmv3Backdrop;
@@ -22,6 +22,14 @@ static void mmv3_backdrop_reset(Mmv3Backdrop *map)
 {
     free(map->draws);
     *map = (Mmv3Backdrop){0};
+}
+
+/* VRAM contents survive idle frames. Only a rewind makes earlier
+ * observations unsafe without a corresponding write. */
+static void mmv3_backdrop_frame(Mmv3Backdrop *map, uint64_t frame)
+{
+    if (frame < map->frame) mmv3_backdrop_reset(map);
+    map->frame = frame;
 }
 
 /* FRONTEND packs 4-bit map sprites to the right of the map, with a
@@ -39,6 +47,7 @@ static int mmv3_map_sprite(int depth, int page_x, int cx, int cy, int w, int h)
 static void mmv3_map_draw(Mmv3Backdrop *map, uint64_t frame,
                           int x, int y, int end_x, int end_y)
 {
+    mmv3_backdrop_frame(map, frame);
     if (x < 0 || y < 0 || end_x > 640 || end_y > 512 || x >= end_x || y >= end_y)
         return;
     /* The preceding draw event already removed overlapping rectangles.
@@ -51,7 +60,7 @@ static void mmv3_map_draw(Mmv3Backdrop *map, uint64_t frame,
         map->draws = draws;
         map->capacity = capacity;
     }
-    map->draws[map->source++] = (Mmv3MapDraw){frame, x, y, end_x - 1, end_y - 1};
+    map->draws[map->source++] = (Mmv3MapDraw){x, y, end_x - 1, end_y - 1};
 }
 
 static int mmv3_tile_event(int step, int up, int kind,
@@ -81,6 +90,7 @@ static int mmv3_tile_event(int step, int up, int kind,
 static void mmv3_backdrop_event(Mmv3Backdrop *map, uint64_t frame, int kind,
                                 int x, int y, int right, int bottom)
 {
+    mmv3_backdrop_frame(map, frame);
     if (kind == GL_COH_PACK || kind == GL_COH_PEEK ||
         kind == GL_COH_ENSURE || kind == GL_COH_PRESENT || kind == GL_COH_DIFF)
         return;
@@ -88,11 +98,12 @@ static void mmv3_backdrop_event(Mmv3Backdrop *map, uint64_t frame, int kind,
     /* Damage bounds are inclusive. Drop even partially covered evidence
      * and fail closed on wrapped writes. Reads never cover a sprite. */
     const int wraps = x < 0 || y < 0 || right >= 1024 || bottom >= 512;
-    for (int i = map->source - 1; i >= 0; --i) {
-        const Mmv3MapDraw *d = &map->draws[i];
-        if (frame - d->frame > 2 || (write && (wraps ||
-            (x <= d->right && y <= d->bottom && right >= d->x && bottom >= d->y))))
-            map->draws[i] = map->draws[--map->source];
+    if (write) {
+        for (int i = map->source - 1; i >= 0; --i) {
+            const Mmv3MapDraw *d = &map->draws[i];
+            if (wraps || (x <= d->right && y <= d->bottom && right >= d->x && bottom >= d->y))
+                map->draws[i] = map->draws[--map->source];
+        }
     }
     /* Once expansion starts, its source is the staged copy at (640,256).
      * Drawing the first tile overwrites (0,0), not that copy. An interrupted
