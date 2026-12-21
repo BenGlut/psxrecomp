@@ -525,7 +525,7 @@ enum {
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
-    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY
+    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_HD_FRAME
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
  * facade's vram_upload_open, emulation thread), tracked whatever the HD
@@ -1275,6 +1275,12 @@ static void up_add_transfer(int x, int y, int w, int h) {
  * the event following a FLUSH names the trigger. 16 B * 64 Ki = 1 MB. */
 extern uint64_t s_frame_count;  /* defined in debug_server.c */
 
+/* The producer may already be several vblanks ahead during replay. */
+static uint64_t s_rths_hd_frame;
+static uint64_t hd_draw_frame(void) {
+    return rth_replaying() ? s_rths_hd_frame : s_frame_count;
+}
+
 #define GL_COH_RING_CAP PSX_DIAGNOSTIC_RING_CAP(1u << 16)
 static GlCohEvent s_coh_ring[GL_COH_RING_CAP];
 static uint64_t   s_coh_seq = 0;
@@ -1477,7 +1483,7 @@ static Mmv3Backdrop s_mmv3_map;
 
 static void coh_record(int kind, int x0, int y0, int x1, int y1) {
     if (s_hd_native_authority)
-        mmv3_backdrop_event(&s_mmv3_map, s_frame_count, kind, x0, y0, x1, y1);
+        mmv3_backdrop_event(&s_mmv3_map, hd_draw_frame(), kind, x0, y0, x1, y1);
     if (PSX_HAS_DIAGNOSTIC_RINGS) {
         GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];
         e->frame = (uint32_t)s_frame_count;
@@ -5315,13 +5321,13 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         s_tb_n += 3;
         if (isolate) flush_tex_batch();   /* draw this semi prim alone, in submission order */
     }
-    /* Only a real replacement drawn on the full map can opt this
-     * snapshot in. A pack containing just menu text must do nothing. */
-    if (hd_tex && !s_hiw && s_hr_scale > 1 && !s_mask_set && !s_mask_check &&
-        s_area_x1 == 0 && s_area_y1 == 0 && s_area_x2 == 639 && s_area_y2 == 511) {
-        s_mmv3_map.source = 1;
-        s_mmv3_map.hd_frame = s_frame_count;
-    }
+    /* Register the completed rect after both triangles have reported
+     * their writes, so the second half cannot invalidate the first. */
+    if (hd_tex && s_prim_rect && xs[0] > xs[1] && !s_hiw && s_hr_scale > 1 &&
+        !s_mask_set && !s_mask_check && s_area_x1 == 0 && s_area_y1 == 0 &&
+        s_area_x2 == 639 && s_area_y2 == 511 &&
+        mmv3_map_sprite(depth, base_x, clut_x, clut_y, hd.source_width, hd.source_height))
+        mmv3_map_draw(&s_mmv3_map, hd_draw_frame(), xs[1], ys[0], xs[0], ys[1]);
     gpu_hd_textures_release_image(&hd);
     if (base_x == 960 && base_y == 0 && depth == 2 &&
         s_hd_native_authority && !s_hiw && s_hr_scale > 1 &&
@@ -5335,6 +5341,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         p_glBlitFramebuffer(640*S, 256*S, 960*S, 512*S, 0, 0, 640*S, 512*S,
                             GL_COLOR_BUFFER_BIT, GL_NEAREST);
         hr_end();
+        /* A present between tiles may have consumed earlier damage. */
+        present_dirty_rect(0, 0, 639, 511, 1);
         s_mmv3_map.step = 0;
     }
 }
@@ -11735,10 +11743,18 @@ static int rth_rec_ints(uint16_t op, uint16_t flags, int n, const int32_t *v) {
     return 1;
 }
 
-/* Native-wide stream state read by the fast-path gate (wide_fast_center_valid)
- * and the backdrop gate; sent whenever it changes, before the call that would
- * first observe the change. */
+/* Send changed stream state before the first call that can observe it.
+ * HD draws need a guest frame even without native-wide or timing queries. */
 static void rth_send_state(void) {
+    static uint64_t last_hd_frame = UINT64_MAX;
+    if (s_hd_native_authority && last_hd_frame != s_frame_count) {
+        void *p = rt_cmd_begin(RTH_HD_FRAME, 0, sizeof(s_frame_count));
+        if (p) {
+            last_hd_frame = s_frame_count;
+            memcpy(p, &last_hd_frame, sizeof(last_hd_frame));
+            rt_cmd_commit();
+        }
+    }
     if (s_rthm_wide_w <= 0) return;
     int flat = gpu_ws_nw_flat_backdrop_enabled() ? 1 : 0;
     int vp = gpu_ws_netplay_local_viewport_width();
@@ -12514,6 +12530,7 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
     case RTH_INTERP_SUSPENDED: gl_renderer_set_interpolation_suspended(v[0]); break;
     case RTH_PRESENT_VRAM:
     case RTH_PRESENT_WIDE: rth_replay_present(c, (const uint8_t *)payload); break;
+    case RTH_HD_FRAME: memcpy(&s_rths_hd_frame, payload, sizeof(s_rths_hd_frame)); break;
     case RTH_STATE:
         if (s_rths_split_width != v[3]) {
             flush_flat_batch(); flush_tex_batch(); hiw_flush_queue();

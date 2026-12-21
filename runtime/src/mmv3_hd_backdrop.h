@@ -8,9 +8,38 @@
  * same staging area and draws two triangles. Track this exact sequence
  * as it happens. Release builds have no diagnostic event history. */
 typedef struct {
-    uint64_t hd_frame;
+    uint64_t frame;
+    int x, y, right, bottom;
+} Mmv3MapDraw;
+
+typedef struct {
     int source, saved, expanding, step;
+    /* A single surviving draw suffices. Keep a bounded set so covering
+     * one icon does not discard evidence of the other map sprites. */
+    Mmv3MapDraw draws[8];
 } Mmv3Backdrop;
+
+/* FRONTEND packs 4-bit map sprites to the right of the map, with a
+ * dedicated palette strip. The intro shares some palette rows but uses
+ * different canvases. These are native dimensions, not pack sizes. */
+static int mmv3_map_sprite(int depth, int page_x, int cx, int cy, int w, int h)
+{
+    if (depth != 0 || page_x < 640 || cx != 640 || cy < 256 || cy > 325)
+        return 0;
+    if (cy >= 257 && cy <= 264) return w == 80 && h == 80;
+    if (cy == 285) return w == 96 && h == 32; /* logo */
+    return w > 0 && w <= 120 && h > 0 && h <= 95;
+}
+
+static void mmv3_map_draw(Mmv3Backdrop *map, uint64_t frame,
+                          int x, int y, int end_x, int end_y)
+{
+    if (x < 0 || y < 0 || end_x > 640 || end_y > 512 || x >= end_x || y >= end_y)
+        return;
+    if (map->source == (int)(sizeof map->draws / sizeof map->draws[0]))
+        --map->source;
+    map->draws[map->source++] = (Mmv3MapDraw){frame, x, y, end_x - 1, end_y - 1};
+}
 
 static int mmv3_tile_event(const Mmv3Backdrop *map, int kind,
                            int x, int y, int right, int bottom)
@@ -41,15 +70,24 @@ static void mmv3_backdrop_event(Mmv3Backdrop *map, uint64_t frame, int kind,
                                 int x, int y, int right, int bottom)
 {
     if (kind == GL_COH_PACK || kind == GL_COH_PEEK ||
-        kind == GL_COH_ENSURE || kind == GL_COH_PRESENT)
+        kind == GL_COH_ENSURE || kind == GL_COH_PRESENT || kind == GL_COH_DIFF)
         return;
-    if (kind != GL_COH_COPY_SRC && x < 320 && y < 256)
+    const int write = kind != GL_COH_COPY_SRC;
+    /* Damage bounds are inclusive. Drop even partially covered evidence
+     * and fail closed on wrapped writes. Reads never cover a sprite. */
+    const int wraps = right >= 1024 || bottom >= 512;
+    for (int i = map->source - 1; i >= 0; --i) {
+        const Mmv3MapDraw *d = &map->draws[i];
+        if (frame - d->frame > 2 || (write && (wraps ||
+            (x <= d->right && y <= d->bottom && right >= d->x && bottom >= d->y))))
+            map->draws[i] = map->draws[--map->source];
+    }
+    if (write && (wraps || (x < 320 && y < 256)))
         map->saved = 0;
     if (!map->step) {
         if (kind != GL_COH_COPY_SRC) return;
         map->expanding = x == 640 && y == 256;
-        /* The last map draw precedes the snapshot by up to two frames. */
-        if (map->expanding ? !map->saved : (!map->source || frame - map->hd_frame > 2))
+        if (map->expanding ? !map->saved : !map->source)
             return;
     }
     if (mmv3_tile_event(map, kind, x, y, right, bottom)) {
