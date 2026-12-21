@@ -37,6 +37,10 @@ static float mmv3_title_offset(Mmv3TitleRun *run, uint64_t frame,
                                int depth, int page_x, int page_y,
                                const int uv[4], const uint16_t *vram)
 {
+    /* An intervening non-title sprite ends the run, even when the
+     * next glyph would fit the previous line and spacing. */
+    const int continuing = run->valid && run->frame == frame;
+    run->valid = 0;
     if (!vram || depth != 0 || cx != 64 || (cy != 256 && cy != 295) ||
         w < 12 || w > 28 || h < 26 || h > 32 ||
         uv[0] < 0 || uv[1] < 0 || uv[2] > 255 || uv[3] > 255 ||
@@ -47,7 +51,7 @@ static float mmv3_title_offset(Mmv3TitleRun *run, uint64_t frame,
     if (!top) return 0;
     const int line = 2 * (y + top) + x;
     const int delta = run->line - line;
-    if (!run->valid || frame != run->frame || x >= run->x ||
+    if (!continuing || x >= run->x ||
         run->x - x > 25 || delta < -1 || delta > 1)
         run->line = line;
     run->frame = frame;

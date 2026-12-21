@@ -28,6 +28,16 @@ int main(void)
     CHECK(mmv3_title_offset(&run, 11, 13, 66, 16, 27, 64, 256, 1, 0, 256, uv, vram) == 0);
     uv[2]--;
     CHECK(mmv3_title_offset(&run, 11, 13, 66, 16, 27, 64, 256, 0, 0, 256, uv, vram) == 0);
-    CHECK(run.x == 22);
+    CHECK(!run.valid);
+    uv[2]++;
+    CHECK(OFFSET(51, 20) == 0);
+    CHECK(mmv3_title_offset(&run, 10, 46, 22, 16, 27, 0, 256, 0, 0, 256, uv, vram) == 0);
+    CHECK(!run.valid);
+    CHECK(OFFSET(42, 25) == 0);
+    CHECK(OFFSET(33, 29) == 0.5f);
+    CHECK(mmv3_title_offset(&run, 11, 23, 34, 16, 27, 64, 256, 0, 0, 256, uv, vram) == 0);
+    CHECK(OFFSET(51, 20) == 0);
+    CHECK(mmv3_title_offset(&run, 10, 46, 22, 16, 27, 64, 256, 0, 0, 256, uv, NULL) == 0);
+    CHECK(OFFSET(42, 25) == 0);
     return 0;
 }
