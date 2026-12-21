@@ -3892,7 +3892,7 @@ void gl_renderer_clear_hd_texture_cache(void) {
     memset(s_hd_gl_cache, 0, sizeof(s_hd_gl_cache));
     memset(s_hd_gl_hint, 0, sizeof(s_hd_gl_hint));
     s_hd_gl_cache_bytes = 0; s_tb_hd_tex = 0;
-    memset(&s_mmv3_map, 0, sizeof(s_mmv3_map));
+    mmv3_backdrop_reset(&s_mmv3_map);
 }
 int gl_renderer_hd_texture_cached(uint64_t key, uint64_t generation,
                                  uint32_t* width, uint32_t* height) {
@@ -5226,6 +5226,30 @@ static void gpu_line(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1,int sem
  * implementation for GL/VK/SW, see gpu_uv.h. */
 #include "gpu_uv.h"
 
+/* The map is a presentation overlay. Replace RGB from the scratch
+ * texture, leaving the guest mask in alpha and stencil alone. */
+static void mmv3_draw_map_rgb(int divisor) {
+    const int w = 320 * divisor, h = 256 * divisor;
+    hr_begin(0);
+    glScissor(0, 0, w * s_hr_scale, h * s_hr_scale);
+    glDisable(GL_BLEND);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    p_glUseProgram(s_blit_prog);
+    p_glActiveTexture(PSXGL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, s_scratch_tex);
+    p_glUniform1i(s_uBlitSrc, 0);
+    p_glUniform1i(s_uBlitPass, 0);
+    p_glUniform1i(s_uBlitSrcDiv, divisor);
+    p_glUniform2i(s_uBlitSrcOff, 0, 0);
+    p_glBindVertexArray(s_blit_vao);
+    p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_blit_vbo);
+    blit_quad_verts(0, 0, w, h);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    hr_end();
+}
+
 /* Textured triangle. Always two passes split by the per-texel STP bit so the
  * stencil (mask) write value is constant within each pass; the semi pass is
  * also where PS1 blending applies. lim = uv sampling bounds (see
@@ -5413,15 +5437,16 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     if (base_x == 960 && base_y == 0 && depth == 2 &&
         s_hd_native_authority && !s_hiw && s_hr_scale > 1 &&
         !s_mask_check && !s_mask_set && mmv3_restore(&s_mmv3_map)) {
-        /* The last pair of triangles has completed the expansion. The
-         * disjoint source is still intact until the next map redraw. */
+        /* Preserve the alpha and stencil just written by the tiles. */
         const int S = s_hr_scale;
         flush_tex_batch();
-        hr_begin(0);
+        if (!scratch_ensure(320*S, 256*S)) return;
+        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
+        p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_scratch_fbo);
         glDisable(GL_SCISSOR_TEST);
-        p_glBlitFramebuffer(640*S, 256*S, 960*S, 512*S, 0, 0, 640*S, 512*S,
+        p_glBlitFramebuffer(640*S, 256*S, 960*S, 512*S, 0, 0, 320*S, 256*S,
                             GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        hr_end();
+        mmv3_draw_map_rgb(2);
         /* A present between tiles may have consumed earlier damage. */
         present_dirty_rect(0, 0, 639, 511, 1);
         s_mmv3_map.step = 0;
@@ -5614,9 +5639,7 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_scratch_fbo);
     glDisable(GL_SCISSOR_TEST);
-    /* The full map is still intact. Filter it directly into the existing
-     * scratch target, then use the normal destination and stencil passes.
-     * The CPU VRAM copy and every guest-visible texel stay native. */
+    /* The full map is still intact. Only its RGB may be filtered. */
     const int snapshot = s_hd_native_authority && !s_hiw && S > 1 &&
         !s_mask_check && !s_mask_set && mmv3_snapshot(&s_mmv3_map, sx, sy, dx, dy, w, h);
     if (snapshot) {
@@ -5630,28 +5653,35 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
 
+    if (snapshot) {
+        mmv3_draw_map_rgb(1);
+        /* sw_copy_rect has already copied the exact native words to (0,0).
+         * Use those for both mask passes, never the averaged alpha. */
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                s_conv[y*w + x] = conv_1555_to_rgba8(s_vram[y*VRAM_W + x]);
+        glBindTexture(GL_TEXTURE_2D, s_up_tex);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, s_conv);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    }
     hr_begin(0);   /* copies ignore the draw area */
     glScissor(dx*S, dy*S, w*S, h*S);
     glDisable(GL_BLEND);
     p_glUseProgram(s_blit_prog);
     p_glActiveTexture(PSXGL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, s_scratch_tex);
+    glBindTexture(GL_TEXTURE_2D, snapshot ? s_up_tex : s_scratch_tex);
     p_glUniform1i(s_uBlitSrc, 0);
     p_glUniform1i(s_uBlitMaskset, s_mask_set);
     /* Scratch holds the source at its origin: texel = frag - dst*S. */
-    p_glUniform1i(s_uBlitSrcDiv, 1);
+    p_glUniform1i(s_uBlitSrcDiv, snapshot ? S : 1);
     p_glUniform2i(s_uBlitSrcOff, -dx * S, -dy * S);
-    float fx0 = (float)dx, fy0 = (float)dy, fx1 = (float)(dx + w), fy1 = (float)(dy + h);
-    float verts[6 * 2] = {
-        fx0, fy0,  fx1, fy0,  fx0, fy1,
-        fx1, fy0,  fx0, fy1,  fx1, fy1,
-    };
     p_glBindVertexArray(s_blit_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_blit_vbo);
-    p_glBufferData(PSXGL_ARRAY_BUFFER, sizeof verts, verts, PSXGL_STREAM_DRAW);
+    blit_quad_verts(dx, dy, w, h);
     /* Two passes split by source bit15 so stencil tracks the copied mask. */
     mask_stencil(s_mask_set); p_glUniform1i(s_uBlitPass, 1); glDrawArrays(GL_TRIANGLES, 0, 6);
     mask_stencil(1);          p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
+    if (snapshot) glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     hr_end();
     hiw_mirror_copy(sx, sy, dx, dy, w, h);   /* scratch still holds the 1x source */
 

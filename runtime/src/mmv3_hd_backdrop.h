@@ -2,6 +2,7 @@
 #define PSX_MMV3_HD_BACKDROP_H
 
 #include <stdint.h>
+#include <stdlib.h>
 
 /* MMV3 snapshots a 640x512 map in 20x4 tiles, then expands the 320x256
  * background in 10x2 tiles on return. Each tile copies a strip to the
@@ -13,11 +14,15 @@ typedef struct {
 } Mmv3MapDraw;
 
 typedef struct {
-    int source, saved, expanding, step;
-    /* A single surviving draw suffices. Keep a bounded set so covering
-     * one icon does not discard evidence of the other map sprites. */
-    Mmv3MapDraw draws[8];
+    int source, capacity, saved, expanding, step;
+    Mmv3MapDraw *draws;
 } Mmv3Backdrop;
+
+static void mmv3_backdrop_reset(Mmv3Backdrop *map)
+{
+    free(map->draws);
+    *map = (Mmv3Backdrop){0};
+}
 
 /* FRONTEND packs 4-bit map sprites to the right of the map, with a
  * dedicated palette strip. The intro shares some palette rows but uses
@@ -36,22 +41,29 @@ static void mmv3_map_draw(Mmv3Backdrop *map, uint64_t frame,
 {
     if (x < 0 || y < 0 || end_x > 640 || end_y > 512 || x >= end_x || y >= end_y)
         return;
-    if (map->source == (int)(sizeof map->draws / sizeof map->draws[0]))
-        --map->source;
+    /* The preceding draw event already removed overlapping rectangles.
+     * Reuse storage across frames, never evict a surviving sprite. */
+    if (map->source == map->capacity) {
+        if (map->capacity >= 640 * 512) return; /* disjoint, nonempty rects */
+        int capacity = map->capacity ? 2 * map->capacity : 8;
+        Mmv3MapDraw *draws = realloc(map->draws, (size_t)capacity * sizeof(*draws));
+        if (!draws) return;
+        map->draws = draws;
+        map->capacity = capacity;
+    }
     map->draws[map->source++] = (Mmv3MapDraw){frame, x, y, end_x - 1, end_y - 1};
 }
 
-static int mmv3_tile_event(const Mmv3Backdrop *map, int kind,
+static int mmv3_tile_event(int step, int up, int kind,
                            int x, int y, int right, int bottom)
 {
-    const int up = map->expanding;
-    const int tile = map->step / 4;
+    const int tile = step / 4;
     const int cols = up ? 10 : 20;
     if (tile >= (up ? 20 : 80)) return 0;
     const int u = tile % cols * 32, v = tile / cols * 128;
     const int sx = up ? 640 + u : u, sy = up ? 256 + v : v;
     const int h = sy == 384 ? 128 : 130;
-    switch (map->step % 4) {
+    switch (step % 4) {
     case 0:
         return kind == GL_COH_COPY_SRC && x == sx && y == sy &&
                right == sx + 33 && bottom == sy + h - 1;
@@ -75,28 +87,39 @@ static void mmv3_backdrop_event(Mmv3Backdrop *map, uint64_t frame, int kind,
     const int write = kind != GL_COH_COPY_SRC;
     /* Damage bounds are inclusive. Drop even partially covered evidence
      * and fail closed on wrapped writes. Reads never cover a sprite. */
-    const int wraps = right >= 1024 || bottom >= 512;
+    const int wraps = x < 0 || y < 0 || right >= 1024 || bottom >= 512;
     for (int i = map->source - 1; i >= 0; --i) {
         const Mmv3MapDraw *d = &map->draws[i];
         if (frame - d->frame > 2 || (write && (wraps ||
             (x <= d->right && y <= d->bottom && right >= d->x && bottom >= d->y))))
             map->draws[i] = map->draws[--map->source];
     }
-    if (write && (wraps || (x < 320 && y < 256)))
-        map->saved = 0;
-    if (!map->step) {
-        if (kind != GL_COH_COPY_SRC) return;
-        map->expanding = x == 640 && y == 256;
-        if (map->expanding ? !map->saved : !map->source)
-            return;
+    /* Once expansion starts, its source is the staged copy at (640,256).
+     * Drawing the first tile overwrites (0,0), not that copy. An interrupted
+     * sequence can restart only while its source is still intact. */
+    const int next = map->step && mmv3_tile_event(map->step, map->expanding,
+                                                   kind, x, y, right, bottom);
+    /* A tile ending at vertex x=640 covers pixels through x=639.
+     * Transfer bounds, on the other hand, are inclusive. */
+    const int touches_stage = x < 960 && bottom >= 256 &&
+        (right > 640 || (right == 640 && (kind != GL_COH_DRAW || x == 640)));
+    if (!next && write && map->saved && (wraps || (map->expanding
+            ? touches_stage
+            : x < 320 && y < 256))) {
+        map->saved = map->step = map->expanding = 0;
     }
-    if (mmv3_tile_event(map, kind, x, y, right, bottom)) {
-        ++map->step;
-        if (map->expanding) map->saved = 0;
-        else map->source = 0;
-    } else {
+    if (!next) {
         map->step = 0;
+        if (kind != GL_COH_COPY_SRC) return;
+        const int up = x == 640 && y == 256;
+        if ((up ? !map->saved : !map->source) ||
+            !mmv3_tile_event(0, up, kind, x, y, right, bottom))
+            return;
+        map->expanding = up;
+        if (!up) map->source = map->saved = 0;
     }
+    ++map->step;
+    if (map->expanding && map->step == 20 * 4) map->saved = 0;
 }
 
 static int mmv3_snapshot(const Mmv3Backdrop *map, int sx, int sy,
