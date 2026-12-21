@@ -86,6 +86,7 @@
 #include "presentation_gpu.h"
 #include "video_telemetry.h"
 #include "gpu_hd_textures.h"
+#include "mmv3_hd_titles.h"
 #include "mod_texture_banks.h"
 #include "gl_batch_policy.h"
 #include "mod_netplay.h"
@@ -3481,7 +3482,7 @@ static void ensure_cpu(void) {
 
 static uint64_t s_scene_prims = 0;     /* frame_perf: scene primitives submitted (pre double-draw) */
 static uint64_t s_scene_prims_tex = 0; /* frame_perf: of which textured (vs flat geometry)         */
-static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
+static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured, float dy) {
     s_scene_prims++;
     int x0 = xs[0], x1 = xs[0], y0 = ys[0], y1 = ys[0];
     for (int i = 1; i < n; i++) {
@@ -3493,6 +3494,8 @@ static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
      * each max edge than the integer bbox covers. Widen before clipping so the
      * pack/readback dirty rect never trails the drawn area. */
     if (s_pc_valid) { x1 += 1; y1 += 1; }
+    if (dy < 0) --y0;
+    if (dy > 0) ++y1;
     s_bdg_prims++;   /* dbg: prims seen this frame (gate is now per-prim, see bd_prim_gate) */
     if (s_ptrace_n < PTRACE_CAP) {
         PrimRec *p = &s_ptrace[s_ptrace_n++];
@@ -4927,7 +4930,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
                          const uint32_t *cs, int n, int semi) {
     flush_tex_batch();   /* flat prim: drain textured draws first (order + program) */
     flush_cpu_upload();  /* also drains flat batch if an upload was pending */
-    mark_prim_dirty(xs, ys, n, 0 /* flat */);
+    mark_prim_dirty(xs, ys, n, 0 /* flat */, 0);
     /* Sub-pixel positions only describe a 3-vertex projected triangle. */
     const int precise = s_pc_valid && mode == GL_TRIANGLES && n == 3;
 
@@ -5214,7 +5217,18 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             else gpu_hd_textures_note_applied();
         }
     }
-    mark_prim_dirty(xs, ys, 3, 1 /* textured */);
+    /* A rect submits its two triangles consecutively. Share one offset
+     * and leave native samples, PGXP and non-rect geometry alone. */
+    float title_dy = 0;
+    if (s_prim_rect && s_hd_native_authority && !s_pc_valid && s_hr_scale > 1) {
+        static Mmv3TitleRun title;
+        if (xs[0] < xs[1])
+            title.dy = hd_tex ? mmv3_title_offset(&title, s_frame_count, xs[0], ys[0],
+                xs[1] - xs[0], ys[2] - ys[0], clut_x, clut_y, depth,
+                base_x, base_y, lim, s_vram) : 0;
+        if (hd_tex) title_dy = title.dy;
+    }
+    mark_prim_dirty(xs, ys, 3, 1 /* textured */, title_dy);
 
     /* Append to the textured batch. Flush first if this prim's blend/mask/twin
      * differ from the open batch, or the buffer is full. Under mask checking,
@@ -5273,6 +5287,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         for (int i = 0; i < 3; i++, vp += TEXV) {
             vp[0] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
             vp[1] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
+            if (title_dy) vp[1] += title_dy;
             vp[2] = s_projected_uv_valid ? s_projected_u[i] : (float)us[i];
             vp[3] = s_projected_uv_valid ? s_projected_v[i] : (float)vs[i];
             vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2];   vp[7] = 1.0f;
