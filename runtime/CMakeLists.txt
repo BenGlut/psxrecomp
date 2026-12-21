@@ -2977,6 +2977,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_include_directories(gpu_primitive_reject_test PRIVATE include)
     add_test(NAME gpu_primitive_reject_test COMMAND gpu_primitive_reject_test)
 
+    add_executable(mmv3_hd_backdrop_test tests/test_mmv3_hd_backdrop.c)
+    target_include_directories(mmv3_hd_backdrop_test PRIVATE src)
+    add_test(NAME mmv3_hd_backdrop_test COMMAND mmv3_hd_backdrop_test)
+
     add_executable(gpu_sw_edges_test tests/test_gpu_sw_edges.c)
     target_include_directories(gpu_sw_edges_test PRIVATE src)
     add_test(NAME gpu_sw_edges_test COMMAND gpu_sw_edges_test)
