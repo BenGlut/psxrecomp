@@ -565,6 +565,60 @@ static void indexed_palette_scene(const char* root) {
     check(native[0]==0x03e0,"indexed presentation preserves native source-index RGB");
 }
 
+/* Exercise the production copy and return path on a synthetic map.
+ * Two native pixels have the opposite masks to the filtered HD samples. */
+static void mmv3_map_scene(void) {
+    const int S = s_hr_scale;
+    if (s_hiw || S <= 1) return;
+    state();
+    const uint16_t words[] = {0x801f, 0x001f};
+    glb_vram_transfer_in(640, 256, 2, 1, words);
+    flush_cpu_upload();
+    hr_begin(0);
+    for (int i = 0; i < 2; ++i) {
+        glScissor(i*2*S, 0, 2*S, 2*S);
+        glClearColor(1, 0, 0, (float)i);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glScissor(i*2*S, 0, 1, 1);
+        glClearColor(1, 0, 0, (float)(1-i));
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    hr_end();
+    mmv3_backdrop_reset(&s_mmv3_map);
+    s_mmv3_map.step = 80 * 4; /* last tile completed */
+    glb_copy_rect(640, 256, 0, 0, 320, 256);
+    check(s_mmv3_map.saved, "MMV3 snapshot arms expansion");
+    glb_copy_rect(0, 0, 640, 256, 320, 256);
+    glb_set_mask_bits(0, 1);
+    glb_draw_flat_rect(0, 0, 2, 1, 0x03e0);
+    flush_flat_batch();
+    uint8_t p[4];
+    hr_begin(0);
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    check(p[0] > 200 && !p[1] && p[3] == 255, "MMV3 protected red survives checked draw");
+    glReadPixels(S, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    check(!p[0] && p[1] > 200 && !p[3], "MMV3 writable red accepts checked draw");
+    hr_end();
+
+    /* The checked draw damaged the saved area. Take a fresh snapshot. */
+    state();
+    s_mmv3_map.step = 80 * 4;
+    glb_copy_rect(640, 256, 0, 0, 320, 256);
+    glb_copy_rect(0, 0, 640, 256, 320, 256);
+    for (int y = 0; y < 256; y += 128) {
+        for (int x = 0; x < 320; x += 32) {
+            glb_copy_rect(640+x, 256+y, 960, 0, 34, y ? 128 : 130);
+            glb_draw_textured_rect_scaled(2*x, 2*y, 64, 256, 0, 0, 32, 128,
+                                          0, 0, (2 << 7) | 15);
+            if (!x && !y)
+                check(s_mmv3_map.step == 4 && s_mmv3_map.expanding, "MMV3 expansion starts");
+        }
+    }
+    check(!s_mmv3_map.saved && !s_mmv3_map.step && s_mmv3_map.expanding,
+          "MMV3 expansion consumes the snapshot");
+    gl_renderer_restage_vram_after_savestate();
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && !strcmp(argv[1],"--native-baseline")) {
         char* native_args[]={"hd-baseline","4","twin","1"};
@@ -963,6 +1017,7 @@ int main(int argc,char** argv) {
         check(fg_real_hud_hd>0,"Smooth motion + HD: real HUD is the HD replacement");
     }
     indexed_palette_scene(argv[1]);
+    mmv3_map_scene();
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();
