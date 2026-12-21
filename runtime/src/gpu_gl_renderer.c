@@ -1493,7 +1493,7 @@ static Mmv3Backdrop s_mmv3_map;
 
 static void coh_record(int kind, int x0, int y0, int x1, int y1) {
     if (s_hd_native_authority)
-        mmv3_backdrop_event(&s_mmv3_map, s_frame_count, kind, x0, y0, x1, y1);
+        mmv3_backdrop_event(&s_mmv3_map, hd_draw_frame(), kind, x0, y0, x1, y1);
     if (PSX_HAS_DIAGNOSTIC_RINGS) {
         GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];
         e->frame = (uint32_t)s_frame_count;
@@ -5402,13 +5402,13 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         s_tb_n += 3;
         if (isolate) flush_tex_batch();   /* draw this semi prim alone, in submission order */
     }
-    /* Only a real replacement drawn on the full map can opt this
-     * snapshot in. A pack containing just menu text must do nothing. */
-    if (hd_tex && !s_hiw && s_hr_scale > 1 && !s_mask_set && !s_mask_check &&
-        s_area_x1 == 0 && s_area_y1 == 0 && s_area_x2 == 639 && s_area_y2 == 511) {
-        s_mmv3_map.source = 1;
-        s_mmv3_map.hd_frame = s_frame_count;
-    }
+    /* Register the completed rect after both triangles have reported
+     * their writes, so the second half cannot invalidate the first. */
+    if (hd_tex && s_prim_rect && xs[0] > xs[1] && !s_hiw && s_hr_scale > 1 &&
+        !s_mask_set && !s_mask_check && s_area_x1 == 0 && s_area_y1 == 0 &&
+        s_area_x2 == 639 && s_area_y2 == 511 &&
+        mmv3_map_sprite(depth, base_x, clut_x, clut_y, hd.source_width, hd.source_height))
+        mmv3_map_draw(&s_mmv3_map, hd_draw_frame(), xs[1], ys[0], xs[0], ys[1]);
     gpu_hd_textures_release_image(&hd);
     if (base_x == 960 && base_y == 0 && depth == 2 &&
         s_hd_native_authority && !s_hiw && s_hr_scale > 1 &&
@@ -5422,6 +5422,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         p_glBlitFramebuffer(640*S, 256*S, 960*S, 512*S, 0, 0, 640*S, 512*S,
                             GL_COLOR_BUFFER_BIT, GL_NEAREST);
         hr_end();
+        /* A present between tiles may have consumed earlier damage. */
+        present_dirty_rect(0, 0, 639, 511, 1);
         s_mmv3_map.step = 0;
     }
 }

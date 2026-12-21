@@ -1,7 +1,8 @@
 #include <stdio.h>
 
 enum { GL_COH_PACK, GL_COH_PEEK, GL_COH_ENSURE, GL_COH_PRESENT,
-       GL_COH_DRAW, GL_COH_COPY, GL_COH_COPY_SRC, GL_COH_UPLOAD };
+       GL_COH_DRAW, GL_COH_COPY, GL_COH_COPY_SRC, GL_COH_UPLOAD,
+       GL_COH_DIFF, GL_COH_FILL, GL_COH_FLUSH };
 #include "mmv3_hd_backdrop.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Failed: %s\n", #expr); return 1; } } while (0)
@@ -35,19 +36,51 @@ int main(void)
     tiles(&map, 1, 0);
     CHECK(!mmv3_restore(&map));
 
-    map.source = 1;
-    map.hd_frame = 39;
+    CHECK(mmv3_map_sprite(0, 640, 640, 285, 96, 32));
+    CHECK(mmv3_map_sprite(0, 704, 640, 298, 68, 70));
+    CHECK(!mmv3_map_sprite(0, 640, 64, 295, 16, 27)); /* title */
+    CHECK(!mmv3_map_sprite(0, 640, 640, 263, 56, 40)); /* intro */
+    CHECK(!mmv3_map_sprite(0, 640, 640, 285, 16, 16));
+    CHECK(!mmv3_map_sprite(1, 640, 640, 285, 96, 32));
+    CHECK(!mmv3_map_sprite(0, 0, 640, 285, 96, 32));
+    mmv3_map_draw(&map, 40, 640, 0, 736, 32);
+    CHECK(!map.source);
+
+    const int writes[] = {GL_COH_DRAW, GL_COH_UPLOAD, GL_COH_COPY, GL_COH_FILL, GL_COH_FLUSH};
+    for (size_t i = 0; i < sizeof writes / sizeof writes[0]; ++i) {
+        mmv3_map_draw(&map, 40, 432, 16, 622, 78);
+        mmv3_backdrop_event(&map, 41, writes[i], 432, 16, 621, 77);
+        CHECK(!map.source);
+        tiles(&map, 0, 0);
+        CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
+    }
+    for (int x = 0; x < 256; x += 16)
+        mmv3_map_draw(&map, 40, x, 10, x + 16, 22);
+    CHECK(map.source == (int)(sizeof map.draws / sizeof map.draws[0]));
+    mmv3_backdrop_event(&map, 41, GL_COH_UPLOAD, 990, 8, 1200, 32);
+    CHECK(!map.source);
+    mmv3_map_draw(&map, 39, 432, 16, 622, 78);
     tiles(&map, 0, 0);
     CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
-    map.hd_frame = 40;
+    mmv3_map_draw(&map, 40, 432, 16, 622, 78);
     tiles(&map, 0, 31);
     CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
-    map.source = 1;
+    map = (Mmv3Backdrop){0};
+    mmv3_map_draw(&map, 40, 432, 16, 622, 78);
+    mmv3_map_draw(&map, 40, 131, 87, 199, 157);
+    mmv3_backdrop_event(&map, 41, GL_COH_DRAW, 131, 87, 198, 156);
+    mmv3_backdrop_event(&map, 41, GL_COH_UPLOAD, 622, 16, 639, 77);
+    mmv3_backdrop_event(&map, 41, GL_COH_COPY_SRC, 432, 16, 621, 77);
+    CHECK(map.source == 1);
     tiles(&map, 0, 0);
     CHECK(mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
+    CHECK(!map.source);
     CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 255));
     mmv3_backdrop_event(&map, 42, GL_COH_COPY_SRC, 640, 256, 959, 511);
     mmv3_backdrop_event(&map, 42, GL_COH_COPY, 0, 0, 319, 255);
+    CHECK(!map.step);
+    tiles(&map, 0, 0);
+    CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
     map.saved = 1;
     mmv3_backdrop_event(&map, 42, GL_COH_UPLOAD, 0, 0, 1, 1);
     tiles(&map, 1, 0);
