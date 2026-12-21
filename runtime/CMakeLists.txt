@@ -2985,6 +2985,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_include_directories(gpu_uv_test PRIVATE src)
     add_test(NAME gpu_uv_test COMMAND gpu_uv_test)
 
+    add_executable(mmv3_hd_titles_test tests/test_mmv3_hd_titles.c)
+    target_include_directories(mmv3_hd_titles_test PRIVATE src)
+    add_test(NAME mmv3_hd_titles_test COMMAND mmv3_hd_titles_test)
+
     # Netplay CPU-authoritative VRAM ignores PGXP overrides and texture
     # filtering (sw_set_faithful_authority).
     add_executable(sw_faithful_authority_test tests/test_sw_faithful_authority.c)
