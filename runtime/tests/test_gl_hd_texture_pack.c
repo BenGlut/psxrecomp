@@ -18,6 +18,7 @@ static void fg_fixture_present(int generated);
 const GpuRenderBackend* vk_backend_get(void) { return NULL; }
 void present_shot_done(int ok) { (void)ok; }
 int host_osd_needs_present(void) { return 0; }
+int gpu_ws_display_width(void) { return 320; }
 int psx_present_vsync_owns_cadence(void) { return 0; }
 void latency_ring_mark(LatencyStage stage) { (void)stage; }
 void psx_host_sleep_ms(unsigned ms) { SDL_Delay(ms); }
@@ -120,6 +121,26 @@ static void state(void) {
     gr_set_mask_bits(0,0); gr_set_semi_transparency(0,0);
     gr_set_texture_window(0); gr_set_color_modulation(128,128,128,1);
 }
+static void mmv3_title_boundaries(void) {
+    state();
+    s_mmv3_title.valid = 1;
+    glb_set_draw_offset(0, 0);
+    check(s_mmv3_title.valid, "MMV3 repeated offset preserves title run");
+    glb_set_draw_offset(1, 0);
+    check(!s_mmv3_title.valid, "MMV3 changed offset ends title run");
+    glb_set_draw_offset(0, 0);
+    s_mmv3_title.valid = 1;
+    glb_draw_line(70, 90, 80, 100, 0x001f);
+    check(!s_mmv3_title.valid, "MMV3 flat line ends title run");
+    s_mmv3_title.valid = 1;
+    glb_draw_shaded_line(70, 90, 0x001f, 80, 100, 0x03e0);
+    check(!s_mmv3_title.valid, "MMV3 shaded line ends title run");
+    s_mmv3_title.valid = 1;
+    glb_vram_write(80, 100, 0x1234);
+    check(!s_mmv3_title.valid, "MMV3 point write ends title run");
+    flush_cpu_upload();
+}
+
 static void native_scene(void) {
     state();
     gr_vram_transfer_in(512,0,4,4,source_words);
@@ -789,6 +810,7 @@ int main(int argc,char** argv) {
     gl_renderer_render_thread_stop();
     check(!gl_renderer_render_thread_active(),"thread stops safely after HD transitions");
     check(vram[96*1024+224]==0x5678,"stopping the thread preserves final HD native draws");
+    mmv3_title_boundaries();
     /* Restage (savestate, rewind): an upload rectangle seen this session comes
      * back only while its restored words still carry the replacement key. */
     {

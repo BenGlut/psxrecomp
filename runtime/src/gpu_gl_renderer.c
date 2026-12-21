@@ -5221,7 +5221,10 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     /* A rect submits its two triangles consecutively. Share one offset
      * and leave native samples, PGXP and non-rect geometry alone. */
     float title_dy = 0;
-    if (hd_tex && s_prim_rect && !s_pc_valid && s_hr_scale > 1) {
+    /* The anchor reads unmodified atlas coordinates. A texture window
+     * may redirect those texels to a different sprite. */
+    if (hd_tex && s_prim_rect && !s_pc_valid && s_hr_scale > 1 &&
+        !s_tw_mask_x && !s_tw_mask_y) {
         if (xs[0] < xs[1])
             s_mmv3_title.dy = mmv3_title_offset(&s_mmv3_title, hd_draw_frame(), xs[0], ys[0],
                 xs[1] - xs[0], ys[2] - ys[0], clut_x, clut_y, depth,
@@ -5703,7 +5706,12 @@ static void glb_set_draw_area(int x1,int y1,int x2,int y2) {
         DEPTH_REQUEST_CLEAR(DCLR_AREA);   /* PGXP depth: a new drawing area starts clean */
     flush_flat_batch(); flush_tex_batch(); s_area_x1=x1; s_area_y1=y1; s_area_x2=x2; s_area_y2=y2; sw_set_draw_area(x1,y1,x2,y2); }
 static void glb_get_draw_area(int *x1,int *y1,int *x2,int *y2) { sw_get_draw_area(x1,y1,x2,y2); }
-static void glb_set_draw_offset(int x,int y) { flush_flat_batch(); flush_tex_batch(); s_off_x=x; s_off_y=y; sw_set_draw_offset(x,y); }
+static void glb_set_draw_offset(int x,int y) {
+    if (x != s_off_x || y != s_off_y) s_mmv3_title.valid = 0;
+    flush_flat_batch(); flush_tex_batch();
+    s_off_x = x; s_off_y = y;
+    sw_set_draw_offset(x, y);
+}
 
 /* Pre-context draws (s_raster_ok == 0) fall back to the software rasterizer
  * over CPU VRAM; the initial full-VRAM upload at context init folds them in.
@@ -6076,6 +6084,7 @@ static void glb_vram_write(int x,int y,uint16_t px){
     if (pass_refuse_write("poke", x & (VRAM_W-1), y & (VRAM_H-1), 1, 1)) return;
     depth24_upload_policy();
     sw_vram_write(x,y,px);
+    s_mmv3_title.valid = 0;
     /* Point pokes are never MDEC frames — always stage to FBO. */
     up_add(x & (VRAM_W-1), y & (VRAM_H-1), x & (VRAM_W-1), y & (VRAM_H-1));
 }
