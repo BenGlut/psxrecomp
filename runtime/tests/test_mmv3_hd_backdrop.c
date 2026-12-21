@@ -54,18 +54,44 @@ int main(void)
         tiles(&map, 0, 0);
         CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
     }
-    for (int x = 0; x < 256; x += 16)
+    /* Keep the eighth sprite after the ninth arrives and all others
+     * are covered. The next wrapped write must remove it too. */
+    for (int x = 0; x < 9 * 16; x += 16)
         mmv3_map_draw(&map, 40, x, 10, x + 16, 22);
-    CHECK(map.source == (int)(sizeof map.draws / sizeof map.draws[0]));
+    CHECK(map.source == 9);
+    mmv3_backdrop_event(&map, 41, GL_COH_DRAW, 0, 0, 111, 31);
+    mmv3_backdrop_event(&map, 41, GL_COH_DRAW, 128, 0, 143, 31);
+    CHECK(map.source == 1 && map.draws[0].x == 112);
     mmv3_backdrop_event(&map, 41, GL_COH_UPLOAD, 990, 8, 1200, 32);
     CHECK(!map.source);
+    mmv3_map_draw(&map, 40, 20, 480, 38, 498);
+    mmv3_backdrop_event(&map, 41, GL_COH_UPLOAD, 20, -32, 37, -15);
+    CHECK(!map.source);
+    mmv3_map_draw(&map, 40, 20, 8, 38, 26);
+    mmv3_backdrop_event(&map, 41, GL_COH_UPLOAD, -1004, 8, -987, 25);
+    CHECK(!map.source);
+
+    /* Reject wrong source and staging bounds at a live tile, before
+     * reaching the end-of-sequence check. */
+    for (int edge = 0; edge < 4; ++edge) {
+        mmv3_map_draw(&map, 40, 432, 16, 622, 78);
+        mmv3_backdrop_event(&map, 42, GL_COH_COPY_SRC, edge == 0, edge == 1,
+                            33 - (edge == 2), 129 - (edge == 3));
+        CHECK(!map.step && map.source == 1);
+        mmv3_backdrop_event(&map, 42, GL_COH_COPY_SRC, 0, 0, 33, 129);
+        CHECK(map.step == 1);
+        mmv3_backdrop_event(&map, 42, GL_COH_COPY, 960 + (edge == 0), edge == 1,
+                            993 - (edge == 2), 129 - (edge == 3));
+        CHECK(!map.step && !mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
+        mmv3_backdrop_reset(&map);
+    }
     mmv3_map_draw(&map, 39, 432, 16, 622, 78);
     tiles(&map, 0, 0);
     CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
     mmv3_map_draw(&map, 40, 432, 16, 622, 78);
     tiles(&map, 0, 31);
     CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
-    map = (Mmv3Backdrop){0};
+    mmv3_backdrop_reset(&map);
     mmv3_map_draw(&map, 40, 432, 16, 622, 78);
     mmv3_map_draw(&map, 40, 131, 87, 199, 157);
     mmv3_backdrop_event(&map, 41, GL_COH_DRAW, 131, 87, 198, 156);
@@ -81,16 +107,27 @@ int main(void)
     CHECK(!map.step);
     tiles(&map, 0, 0);
     CHECK(!mmv3_snapshot(&map, 640, 256, 0, 0, 320, 256));
+    /* The real GL fixture also covers the copy that sets saved. */
     map.saved = 1;
     mmv3_backdrop_event(&map, 42, GL_COH_UPLOAD, 0, 0, 1, 1);
     tiles(&map, 1, 0);
     CHECK(!mmv3_restore(&map));
+
     map.saved = 1;
     tiles(&map, 1, 7);
-    CHECK(!mmv3_restore(&map));
-    map.saved = 1;
+    CHECK(!mmv3_restore(&map) && map.saved);
     tiles(&map, 1, 0);
-    CHECK(mmv3_restore(&map));
+    CHECK(mmv3_restore(&map) && !map.saved);
+    mmv3_backdrop_reset(&map);
+
+    map.saved = 1;
+    mmv3_backdrop_event(&map, 42, GL_COH_COPY_SRC, 640, 256, 673, 385);
+    mmv3_backdrop_event(&map, 42, GL_COH_UPLOAD, 700, 100, 719, 123);
+    CHECK(!map.step && map.saved);
+    mmv3_backdrop_event(&map, 42, GL_COH_UPLOAD, 700, 300, 719, 323);
     CHECK(!map.saved);
+    tiles(&map, 1, 0);
+    CHECK(!mmv3_restore(&map));
+    mmv3_backdrop_reset(&map);
     return 0;
 }
