@@ -2217,6 +2217,11 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         return EXIT_ERROR
     # Compilers and emitters belong to this developer workflow, never beside
     # the resulting player application. Native overlays are prepared above.
+    # A self-compile kit is the exception: the player's machine is the build
+    # machine, and the runtime compiles the overlays there in the background.
+    if _setup_wizard_enabled(build_dir):
+        progress.phase("overlays", pct=0.93, message="Staging overlay toolchain beside the product...")
+        stage_overlay_toolchain_for_product(project_root, exe.parent, progress)
 
     prune_raw = (getattr(args, "prune_after", None) or "").strip()
     if prune_raw:
@@ -2244,6 +2249,15 @@ def overlay_compiler(project_root: Path) -> Optional[Path]:
         if w:
             return Path(w)
     return None
+
+
+def _setup_wizard_enabled(build_dir: Path) -> bool:
+    """True when this build was configured as a self-compile kit (PSX_SETUP_WIZARD=ON)."""
+    try:
+        cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "PSX_SETUP_WIZARD:BOOL=ON" in cache.splitlines()
 
 
 def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progress) -> Optional[Path]:

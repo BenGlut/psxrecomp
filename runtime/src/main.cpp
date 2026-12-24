@@ -3867,8 +3867,17 @@ static std::filesystem::path resolve_bios_for_runtime(const char* requested,
         openbios_allowed && bundled && !player_bios_selectable;
 
     if (psx_bios_registry_count == 0) {
+#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
+        /* Setup host: no BIOS code is linked yet, so no image can match. */
+        launcher_warning("Setup host: finish Generate & rebuild",
+            "This executable is the first-run setup host (no game/BIOS code "
+            "linked).\n\n"
+            "Use Generate & rebuild in the launcher. After that succeeds, open "
+            "this same shortcut again: it starts the game from build-release/.");
+#else
         launcher_warning("Missing compiled BIOS code",
             "This installation is incomplete. Install the compiled application again.");
+#endif
         return {};
     }
 
@@ -13629,6 +13638,17 @@ namespace {
             std::snprintf(out->detail,sizeof(out->detail),"%s",input.status?input.status:"");return 1;
         }
         const bool explicit_image = bios_path && bios_path[0];
+#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
+        /* Setup host: the first Generate emits the OpenBIOS code, so nothing is
+         * linked to compare with yet. OpenBIOS is the only choice in a kit. */
+        if (s_openbios_allowed && psx_bios_registry_count == 0) {
+            out->ok = explicit_image ? 0 : 1;
+            std::snprintf(out->detail, sizeof(out->detail), "%s",
+                explicit_image ? "Kits use the bundled OpenBIOS. Clear the BIOS field."
+                               : "OpenBIOS will be built by Generate & rebuild.");
+            return 1;
+        }
+#endif
         if (!explicit_image && !s_openbios_allowed) {
             std::snprintf(out->detail, sizeof(out->detail),
                           "Select your retail BIOS image in Settings (%s).",
@@ -22201,11 +22221,167 @@ int main(int argc, char** argv) {
         overlay_autocapture_set_enabled(0);
         const char *cfg_backend = deferred_overlay_backend.empty()
                 ? nullptr : deferred_overlay_backend.c_str();
+#if defined(PSX_HAS_SETUP_WIZARD)
+        /* Self-compile kit: the player's own machine built this program, so it
+         * also compiles the overlays in the background, as before 17d33b4a. */
+        /* The bundled overlay_toolchain/ (embedded Python + compile_overlays.py +
+         * recompiler + headers + tcc) can drive EITHER compiler: tcc from the
+         * bundle, or a real gcc when one is on PATH. So a gcc toolchain counts
+         * as available when there is a configured gcc command OR the bundle is
+         * present to build one - the same package then yields gcc shards on a
+         * dev box and tcc shards on a toolchain-less player box. */
+        extern int g_psx_cps_mode;
+        const std::filesystem::path tk_xd = exe_dir_from_argv(argv[0]);
+        const std::filesystem::path tk_dir = tk_xd / "overlay_toolchain";
+        /* The bundle's layout is identical on every platform; only the file
+         * NAMES differ. These were hardcoded to the Windows spellings
+         * ("python/python.exe", "psxrecomp-game.exe", "tcc/tcc.exe"), so on
+         * Linux the gate below could never be true no matter what a packager
+         * staged — a bundled Linux toolchain would have been dead weight the
+         * runtime never looked at. (No Linux packager staged one either, so
+         * this had no observable symptom to report: measured 2026-09-02,
+         * `grep -c overlay_toolchain` was 0 in all three forked
+         * tools/package_appimage.sh. Bead beads-eio.3.102.)
+         *
+         * python-build-standalone, the pinned relocatable CPython that
+         * tools/release_stage.py stages on Linux, puts the interpreter at
+         * python/bin/python3; python.org's embeddable zip puts it at
+         * python/python.exe. Keep these in lockstep with
+         * release_stage.TOOLCHAIN_PY_REL / TOOLCHAIN_RECOMPILER. */
+#ifdef _WIN32
+        const std::filesystem::path tk_py =
+            tk_dir / "python" / "python.exe";
+        const char *tk_recompiler = "psxrecomp-game.exe";
+        const char *tk_tcc        = "tcc.exe";
+#else
+        const std::filesystem::path tk_py =
+            tk_dir / "python" / "bin" / "python3";
+        const char *tk_recompiler = "psxrecomp-game";
+        const char *tk_tcc        = "tcc";
+#endif
+        bool tk_present = std::filesystem::exists(tk_py);
+        /* A toolchain staged from a different emitter than this runtime writes shards under its
+         * own codegen hash, a cache directory the loader never reads (LoD playtest 2026-10-12:
+         * 27 compile runs, no shard ever loaded, everything interpreted). Refuse it loudly:
+         * autocompile_status reports degraded_reason. An explicit overlay_autocompile_cmd in the
+         * game config, or PSX_OVERLAY_AUTOCOMPILE_CMD, is the author's own choice and stays, and
+         * PSX_OVERLAY_ALLOW_STALE_TOOLCHAIN=1 reproduces the stale-toolchain condition on purpose
+         * (A/B measurements). */
+        const char *allow_stale_tk = std::getenv("PSX_OVERLAY_ALLOW_STALE_TOOLCHAIN");
+        if (tk_present && !(allow_stale_tk && allow_stale_tk[0] && allow_stale_tk[0] != '0') &&
+            !autocompile_check_toolchain_hash((tk_dir / "include").string().c_str(),
+                                              (uint32_t)overlay_loader_codegen_hash()))
+            tk_present = false;
+        /* Wave-5 F2: the CLI names the compiler it already has (the wizard's pack on
+         * Windows, the native cc on POSIX) in overlay_toolchain/compiler.txt, so a player
+         * with nothing on PATH still gets optimised shards instead of tcc's. */
+        std::string tk_compiler;
+        {
+            std::ifstream cf(tk_dir / "compiler.txt");
+            std::string line;
+            if (cf.is_open() && std::getline(cf, line)) {
+                while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' '))
+                    line.pop_back();
+            }
+            tk_compiler = resolve_overlay_compiler_path(tk_dir, line).string();
+            if (!line.empty() && std::filesystem::path(line).is_relative() && tk_compiler.empty()) {
+                throw std::runtime_error("bundled overlay compiler is missing: " +
+                                         (tk_dir / line).string());
+            }
+        }
+        auto build_toolchain_cmd = [&](const char *compiler) {
+            auto cmd_quote = [](const std::string& s) {
+                return std::string("\"") + s + "\"";
+            };
+            std::string c =
+                cmd_quote(tk_py.string()) + " " +
+                cmd_quote((tk_dir / "compile_overlays.py").string()) +
+                " --captures " + cmd_quote(captures_path.string()) +
+                " --game-toml " + cmd_quote(std::string(
+                    game_config_path ? game_config_path : "game.toml")) +
+                " --recompiler " + cmd_quote((tk_dir / tk_recompiler).string()) +
+                " --runtime-include " + cmd_quote((tk_dir / "include").string()) +
+                " --project-root " + cmd_quote(tk_dir.string()) +
+                " --out-dir " + cmd_quote((tk_xd / "cache").string()) +
+                (g_psx_cps_mode ? " --cps" : "") +
+                " --compiler " + compiler;
+            if (std::string(compiler) == "gcc" && !tk_compiler.empty())
+                c += " --gcc " + cmd_quote(tk_compiler);
+            if (std::string(compiler) == "tcc")
+                c += " --tcc " + cmd_quote((tk_dir / "tcc" / tk_tcc).string());
+            return c;
+        };
+        int gcc_avail = (deferred_has_overlay_ac || tk_present)
+                        && (autocompile_toolchain_available() || !tk_compiler.empty());
+        OverlayBackend eff = overlay_backend_resolve(cfg_backend, gcc_avail);
+        std::string built_tcc_cmd;
+        std::string built_gcc_cmd;
+        std::string env_ac_cmd;
+        const std::string *ac_cmd = nullptr;
+        if (eff == OVERLAY_BACKEND_TCC) {
+            if (deferred_has_overlay_ac_tcc) {
+                ac_cmd = &deferred_overlay_ac_tcc;
+            } else if (tk_present) {
+                built_tcc_cmd = build_toolchain_cmd("tcc");
+                ac_cmd = &built_tcc_cmd;
+                std::fprintf(stdout,
+                    "psxrecomp: tcc tier using bundled toolchain (%s)\n",
+                    tk_dir.string().c_str());
+            } else {
+                std::fprintf(stdout,
+                    "psxrecomp: tcc tier active but no bundled toolchain at %s "
+                    "(overlay gaps -> interpreter)\n", tk_dir.string().c_str());
+            }
+        } else {
+            if (deferred_has_overlay_ac) {
+                ac_cmd = &deferred_overlay_ac;
+            } else if (tk_present) {
+                /* gcc on PATH + bundled toolchain: gcc shards from the same bundle. */
+                built_gcc_cmd = build_toolchain_cmd("gcc");
+                ac_cmd = &built_gcc_cmd;
+                std::fprintf(stdout,
+                    "psxrecomp: gcc tier using bundled toolchain (%s) with %s\n",
+                    tk_dir.string().c_str(),
+                    tk_compiler.empty() ? "gcc from PATH" : tk_compiler.c_str());
+            }
+        }
+        if (const char *e = std::getenv("PSX_OVERLAY_AUTOCOMPILE_CMD")) {
+            if (e[0]) {
+                env_ac_cmd = e;
+                ac_cmd = &env_ac_cmd;
+                std::fprintf(stdout,
+                    "psxrecomp: overlay autocompile command overridden by environment\n");
+            }
+        }
+        if (const char *e = std::getenv("PSX_OVERLAY_AUTOCOMPILE_OFF")) {
+            if (e[0] && e[0] != '0') {
+                ac_cmd = nullptr;
+                std::fprintf(stdout,
+                    "psxrecomp: overlay autocompile disabled by environment\n");
+            }
+        }
+        if (ac_cmd) {
+            autocompile_set_cache_paths(cache_dir.c_str(),
+                                        captures_path.string().c_str());
+            std::string ac_cwd = deferred_overlay_project_root.string();
+            if (const char *e = std::getenv("PSX_OVERLAY_AUTOCOMPILE_CWD")) {
+                if (e[0]) ac_cwd = e;
+            }
+            autocompile_configure(ac_cmd->c_str(), ac_cwd.c_str());
+            overlay_autocapture_set_enabled(1);
+            std::fprintf(stdout,
+                "psxrecomp: overlay autocompile enabled (%s); cache=%s; captures=%s\n",
+                overlay_backend_name(eff), cache_dir.c_str(),
+                captures_path.string().c_str());
+        }
+        code_provider_init(cfg_backend, gcc_avail);
+#else
         /* Load only native overlays already prepared by the developer.
          * Compiler discovery and runtime compilation are not player features.
          * Cache loading is independent of compilation-provider readiness.
          */
         code_provider_init(cfg_backend, 0);
+#endif
         timing.success();
     };
 
