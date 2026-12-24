@@ -1,6 +1,3 @@
-#if defined(PSX_HAS_SETUP_WIZARD) || defined(PSX_HAS_CODEGEN_SETUP_HOST)
-#error Player-side setup and code generation are retired; build compiled title code.
-#endif
 #include <recomp_input.h>
 #include "audio_sync.h"
 #include "audio_catchup.h"
@@ -236,6 +233,18 @@ static constexpr bool kLauncherNativeMouseCap = false;
 #if defined(PSX_MEMORY_CARD_MANAGER) && defined(RECOMP_LAUNCHER_HAS_CARD_MANAGER)
 #include "psx_card_manager/launcher_service.hpp"
 #endif
+#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
+extern "C" void psx_game_codegen_setup_apply(RecompLauncherCGameInfo* gi);
+extern "C" void psx_game_codegen_relaunch_or_exit(const char* disc_path);
+#endif
+#endif
+/* Setup-host relaunch hook: only exists when a codegen_setup.c-style host was
+ * actually linked (PSX_HAS_CODEGEN_SETUP_HOST) — that file depends on
+ * recomp-ui/launcher headers a --no-recomp-ui build does not have, so this
+ * must NOT be gated on PSX_HAS_GAME_CODEGEN (set for any linked game C) or
+ * RECOMP_LAUNCHER alone. */
+#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
+extern "C" void psx_game_codegen_forward_if_built(int argc, char** argv);
 #endif
 #include "psx_sdl.h"
 #include "host_controller_hints.h"
@@ -20525,6 +20534,11 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
 
+    /* Setup-host zip-root exe: after Generate & rebuild, hand off to the
+     * product binary under build-release/ (bios/, mods/, assets/, settings). */
+#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
+    psx_game_codegen_forward_if_built(argc, argv);
+#endif
 
     /* Install crash handlers early so they catch issues during init too.
      * Writes psx_last_run_report.json on signal/SEH/atexit/fail-fast. */
@@ -22623,6 +22637,58 @@ int main(int argc, char** argv) {
                 /*resume_netplay_room=*/0);
             gi.discs = rui_discs.empty() ? nullptr : rui_discs.data();
             gi.num_discs = (int)rui_discs.size();
+#if defined(PSX_HAS_SETUP_WIZARD)
+            /* Quiet first-run detection: missing/unreadable BIOS or disc opens
+             * the setup wizard inside recomp-ui (cross-platform file pickers). */
+            {
+                bool bios_ok = false;
+                RecompLauncherCBiosVerify bv{};
+                if (ls.bios_path[0]) {
+                    if (ae_bios_verify(ls.bios_path, &bv) && bv.ok) {
+                        bios_ok = true;
+                        /* Keep an absolute path in the model / settings writeback. */
+                        std::filesystem::path resolved =
+                            resolve_bios_path(ls.bios_path, argv[0]);
+                        std::error_code ec;
+                        if (!resolved.empty() &&
+                            std::filesystem::exists(resolved, ec)) {
+                            auto abs = std::filesystem::weakly_canonical(resolved, ec);
+                            if (ec) abs = PSXRecompV4::host_absolute(resolved, ec);
+                            std::snprintf(ls.bios_path, sizeof(ls.bios_path), "%s",
+                                          abs.string().c_str());
+                        }
+                    } else {
+                        ls.bios_path[0] = '\0';
+                    }
+                }
+                if (!bios_ok) {
+                    if (ae_bios_verify("", &bv) && bv.ok) bios_ok = true;
+                }
+                bool disc_ok = false;
+                if (!rui_initial_disc.empty()) {
+                    std::error_code ec;
+                    if (std::filesystem::exists(rui_initial_disc, ec)) {
+                        const DiscValidation dv =
+                            validate_disc_image(rui_initial_disc, game_id);
+                        disc_ok = dv.opened && dv.has_header;
+                    }
+                    if (!disc_ok) rui_initial_disc.clear();
+                }
+                gi.needs_setup = (!bios_ok || !disc_ok) ? 1 : 0;
+            }
+#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
+            /* Local codegen: missing generated/ or the title's force-setup
+             * variable opens the generate & rebuild wizard (may also set
+             * prepare_required). */
+            psx_game_codegen_setup_apply(&gi);
+            /* The BIOS row exists when a choice can mean something: a retail
+             * backend is linked, nothing is linked yet (setup host), or the
+             * host wired Generate so a dump can be compiled in. */
+            gi.has_bios = (psx_bios_has_selectable() ||
+                           gi.prepare_with_progress != nullptr ||
+                           psx_bios_registry_count == 0) ? 1 : 0;
+#endif
+#endif /* PSX_HAS_SETUP_WIZARD */
             launcher_boot_timing_mark("host:setup_checks_done");
 #if defined(PSX_HAS_RECOMP_NET) && defined(PSX_HAS_LOBBY_CLIENT)
             g_lnch_netplay_game_name = game_name.empty() ? "PSX" : game_name;
@@ -22954,6 +23020,24 @@ int main(int argc, char** argv) {
                 SDL_Quit();
                 return 0;
             }
+#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
+            if (lr == RECOMP_LAUNCHER_RESULT_RELAUNCH) {
+                const char* disc_for_relaunch =
+                    rui_out_disc[0] ? rui_out_disc
+                                    : (rui_initial_disc.empty()
+                                           ? ""
+                                           : rui_initial_disc.c_str());
+                std::fprintf(stdout,
+                             "psxrecomp: relaunch after generate/rebuild\n");
+                psx_crash_trace_set_exit_origin("setup_relaunch");
+                if (overlay_init_thread.joinable())
+                    overlay_init_thread.join();
+                psx_game_codegen_relaunch_or_exit(disc_for_relaunch);
+                /* Does not return on success. */
+                SDL_Quit();
+                return 1;
+            }
+#endif
             if (lr == 0) {
                 if (ls.netplay_launch.enabled) {
                     net_cfg.enabled = 1;
@@ -25491,6 +25575,12 @@ soft_return_lobby:
             /*resume_netplay_room=*/rui_resume_room);
         gi.discs = rui_discs.empty() ? nullptr : rui_discs.data();
         gi.num_discs = (int)rui_discs.size();
+#if defined(PSX_HAS_SETUP_WIZARD) && defined(PSX_HAS_CODEGEN_SETUP_HOST)
+        psx_game_codegen_setup_apply(&gi);
+        gi.has_bios = (psx_bios_has_selectable() ||
+                       gi.prepare_with_progress != nullptr ||
+                       psx_bios_registry_count == 0) ? 1 : 0;
+#endif
 
         char rui_out_disc[1024] = {0};
         recomp_launcher_set_preserve_sdl(1);
@@ -25508,6 +25598,21 @@ soft_return_lobby:
             SDL_Quit();
             return 0;
         }
+
+#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
+        if (rui_rc == RECOMP_LAUNCHER_RESULT_RELAUNCH) {
+            const char* disc_for_relaunch =
+                rui_out_disc[0] ? rui_out_disc
+                                : (rui_initial_disc.empty()
+                                       ? ""
+                                       : rui_initial_disc.c_str());
+            std::fprintf(stdout,
+                         "psxrecomp: relaunch after generate/rebuild\n");
+            psx_game_codegen_relaunch_or_exit(disc_for_relaunch);
+            SDL_Quit();
+            return 1;
+        }
+#endif
 
         if (rui_rc == 0) {
             /* The rematch launcher can rebind keys just like the first-boot
