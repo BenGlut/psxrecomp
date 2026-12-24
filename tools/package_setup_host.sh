@@ -329,6 +329,13 @@ if [[ ! -d "${EXE_DIR}/assets/fonts" || ! -d "${EXE_DIR}/assets/img" ]]; then
   echo "error: ${EXE_DIR}/assets/{fonts,img} missing — rebuild psx-runtime" >&2
   exit 1
 fi
+# A setup host links compiled OpenBIOS, and its first-run page checks the image
+# beside the executable. Without it the page asks for a retail BIOS.
+if [[ "${OMIT_OPENBIOS}" != 1 && -f "${EXE_DIR}/bios/openbios.bin" ]]; then
+  mkdir -p "${STAGE}/bios"
+  cp -a "${EXE_DIR}/bios/openbios.bin" "${EXE_DIR}/bios/OpenBIOS.LICENSE" "${STAGE}/bios/"
+fi
+
 mkdir -p "${STAGE}/assets"
 cp -a "${EXE_DIR}/assets/fonts" "${STAGE}/assets/"
 cp -a "${EXE_DIR}/assets/img" "${STAGE}/assets/"
