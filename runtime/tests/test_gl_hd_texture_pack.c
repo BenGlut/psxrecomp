@@ -1419,6 +1419,11 @@ int main(int argc,char** argv) {
         check(fg_real_hud_hd>0,"Smooth motion + HD: real HUD is the HD replacement");
     }
     indexed_palette_scene(argv[1]);
+    /* These reuse the pack of the indexed scene: keep them right after it. */
+    hd_menu_profile_off_scene();
+    gl_renderer_set_hd_menu_profile(1);
+    mmv3_map_scene();
+    gl_renderer_set_hd_menu_profile(0);
     indexed_page_edge_scene(argv[1]);
     page_wrap_scene(argv[1]);
     replacement_brightness_scene(argv[1]);
@@ -1426,10 +1431,6 @@ int main(int argc,char** argv) {
     copied_restore_scene(argv[1]);
     side_by_side_scene(argv[1]);
     hole_blend_scene(argv[1]);
-    hd_menu_profile_off_scene();
-    gl_renderer_set_hd_menu_profile(1);
-    mmv3_map_scene();
-    gl_renderer_set_hd_menu_profile(0);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();
