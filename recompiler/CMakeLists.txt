@@ -1718,8 +1718,8 @@ if(BUILD_TESTING)
         # retires the registration on purpose.
         #
         #   bios_selection_guards, codegen_host_bios_stems,
-        #   codegen_host_toolchain_keep_pack, codegen_host_toolchain_steps,
-        #   codegen_host_disc_cfg_handoff    runtime/tests/test_<name>.py
+        #   codegen_host_toolchain_keep_pack,
+        #   codegen_host_toolchain_steps     runtime/tests/test_<name>.py
         #   bios_module_build, bios_module_codegen_hash,
         #   tcc_module_include_dir           tools/bios_module_build.py
         #   cli_project_packaging            tools/new_project_layout/
@@ -1729,7 +1729,6 @@ if(BUILD_TESTING)
             codegen_host_bios_stems
             codegen_host_toolchain_keep_pack
             codegen_host_toolchain_steps
-            codegen_host_disc_cfg_handoff
             bios_module_build
             bios_module_codegen_hash
             tcc_module_include_dir
