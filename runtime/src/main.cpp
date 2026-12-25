@@ -21283,6 +21283,7 @@ int main(int argc, char** argv) {
             g_video_pgxp_depth_buffer = gc.runtime.video_pgxp_depth_buffer ? 1 : 0;
             g_video_fmv_chroma = gc.runtime.video_fmv_chroma_smoothing ? 1 : 0;
             g_video_integer_scaling = gc.runtime.video_integer_scaling ? 1 : 0;
+            gl_renderer_set_hd_menu_profile(gc.runtime.video_hd_menu_profile);
             g_video_texture_lod = gc.runtime.video_texture_lod;
             g_video_aniso = gc.runtime.video_anisotropic_filtering;
             g_video_accurate_blending = gc.runtime.video_accurate_blending ? 1 : 0;

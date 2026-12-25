@@ -666,6 +666,9 @@ struct RuntimeConfig {
     // integer_scaling: size the picture in whole steps of the guest frame, so
     // every guest pixel covers the same number of screen pixels.
     bool                  video_integer_scaling = false;
+    // hd_menu_profile: how HD replacements are placed in the menus of one game
+    // that copies them around in VRAM. 0 none, 1 "micro-machines-v3".
+    int                   video_hd_menu_profile = 0;
     // texture_lod: "off" (default) or "mipmap" — mip-level emulation for
     // minified 3D world textures (CLUT pages have no GL mip chain; the
     // footprint is box-averaged inside the primitive's UV bounds).

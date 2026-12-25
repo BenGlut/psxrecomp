@@ -920,6 +920,17 @@ static void mmv3_map_scene(void) {
     gl_renderer_restage_vram_after_savestate();
 }
 
+/* The menu code of one game must do nothing for the others. */
+static void hd_menu_profile_off_scene(void) {
+    if (s_hiw || s_hr_scale <= 1) return;
+    state();
+    mmv3_backdrop_reset(&s_mmv3_map);
+    s_mmv3_map.step = 80 * 4;
+    glb_copy_rect(640, 256, 0, 0, 320, 256);
+    check(!s_mmv3_map.saved, "no menu snapshot without a profile");
+    mmv3_backdrop_reset(&s_mmv3_map);
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && !strcmp(argv[1],"--native-baseline")) {
         char* native_args[]={"hd-baseline","4","twin","1"};
@@ -1416,7 +1427,10 @@ int main(int argc,char** argv) {
     copied_restore_scene(argv[1]);
     side_by_side_scene(argv[1]);
     hole_blend_scene(argv[1]);
+    hd_menu_profile_off_scene();
+    gl_renderer_set_hd_menu_profile(1);
     mmv3_map_scene();
+    gl_renderer_set_hd_menu_profile(0);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();

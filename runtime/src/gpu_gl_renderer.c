@@ -1490,9 +1490,17 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
 
 #include "mmv3_hd_backdrop.h"
 static Mmv3Backdrop s_mmv3_map;
+/* [video] hd_menu_profile: 0 none (default), 1 Micro Machines V3. The code
+ * below that knows one game's menus runs only for that game. */
+static int s_hd_menu_profile = 0;
+void gl_renderer_set_hd_menu_profile(int profile) {
+    s_hd_menu_profile = profile;
+    s_mmv3_title.valid = 0;
+    mmv3_backdrop_reset(&s_mmv3_map);
+}
 
 static void coh_record(int kind, int x0, int y0, int x1, int y1) {
-    if (s_hd_native_authority)
+    if (s_hd_menu_profile == 1 && s_hd_native_authority)
         mmv3_backdrop_event(&s_mmv3_map, hd_draw_frame(), kind, x0, y0, x1, y1);
     if (PSX_HAS_DIAGNOSTIC_RINGS) {
         GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];
@@ -5313,7 +5321,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     float title_dy = 0;
     /* The anchor reads unmodified atlas coordinates. A texture window
      * may redirect those texels to a different sprite. */
-    if (hd_tex && s_prim_rect && !s_pc_valid && s_hr_scale > 1 &&
+    if (s_hd_menu_profile == 1 && hd_tex && s_prim_rect && !s_pc_valid && s_hr_scale > 1 &&
         !s_tw_mask_x && !s_tw_mask_y) {
         if (xs[0] < xs[1])
             s_mmv3_title.dy = mmv3_title_offset(&s_mmv3_title, hd_draw_frame(), xs[0], ys[0],
@@ -5432,13 +5440,13 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     }
     /* Register the completed rect after both triangles have reported
      * their writes, so the second half cannot invalidate the first. */
-    if (hd_tex && s_prim_rect && xs[0] > xs[1] && !s_hiw && s_hr_scale > 1 &&
+    if (s_hd_menu_profile == 1 && hd_tex && s_prim_rect && xs[0] > xs[1] && !s_hiw && s_hr_scale > 1 &&
         !s_mask_set && !s_mask_check && s_area_x1 == 0 && s_area_y1 == 0 &&
         s_area_x2 == 639 && s_area_y2 == 511 &&
         mmv3_map_sprite(depth, base_x, clut_x, clut_y, hd.source_width, hd.source_height))
         mmv3_map_draw(&s_mmv3_map, hd_draw_frame(), xs[1], ys[0], xs[0], ys[1]);
     gpu_hd_textures_release_image(&hd);
-    if (base_x == 960 && base_y == 0 && depth == 2 &&
+    if (s_hd_menu_profile == 1 && base_x == 960 && base_y == 0 && depth == 2 &&
         s_hd_native_authority && !s_hiw && s_hr_scale > 1 &&
         !s_mask_check && !s_mask_set && mmv3_restore(&s_mmv3_map)) {
         /* Preserve the alpha and stencil just written by the tiles. */
@@ -5644,7 +5652,7 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_scratch_fbo);
     glDisable(GL_SCISSOR_TEST);
     /* The full map is still intact. Only its RGB may be filtered. */
-    const int snapshot = s_hd_native_authority && !s_hiw && S > 1 &&
+    const int snapshot = s_hd_menu_profile == 1 && s_hd_native_authority && !s_hiw && S > 1 &&
         !s_mask_check && !s_mask_set && mmv3_snapshot(&s_mmv3_map, sx, sy, dx, dy, w, h);
     if (snapshot) {
         p_glBlitFramebuffer(0, 0, 640*S, 512*S, 0, 0, w*S, h*S,
@@ -11901,7 +11909,7 @@ static int rth_rec_ints(uint16_t op, uint16_t flags, int n, const int32_t *v) {
  * HD draws need a guest frame even without native-wide or timing queries. */
 static void rth_send_state(void) {
     static uint64_t last_hd_frame = UINT64_MAX;
-    if (s_hd_native_authority && last_hd_frame != s_frame_count) {
+    if (s_hd_menu_profile && s_hd_native_authority && last_hd_frame != s_frame_count) {
         void *p = rt_cmd_begin(RTH_HD_FRAME, 0, sizeof(s_frame_count));
         if (p) {
             last_hd_frame = s_frame_count;

@@ -1162,6 +1162,13 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
             rt.video_fmv_chroma_smoothing = toml::find<bool>(video, "fmv_chroma_smoothing");
         if (video.contains("integer_scaling"))
             rt.video_integer_scaling = toml::find<bool>(video, "integer_scaling");
+        if (video.contains("hd_menu_profile")) {
+            const auto profile = toml::find<std::string>(video, "hd_menu_profile");
+            if (profile == "none")                   rt.video_hd_menu_profile = 0;
+            else if (profile == "micro-machines-v3") rt.video_hd_menu_profile = 1;
+            else throw std::runtime_error(fmt::format(
+                "[video] hd_menu_profile must be \"none\" or \"micro-machines-v3\": {}", profile));
+        }
         if (video.contains("texture_lod")) {
             const auto mode = toml::find<std::string>(video, "texture_lod");
             if (mode == "off")         rt.video_texture_lod = 0;

@@ -339,6 +339,8 @@ void gl_renderer_set_base_aspect(int num, int den);
 void gl_renderer_set_display_aspect(int num, int den);
 /* [video] integer_scaling: size the picture in whole steps (integer_fit.h). */
 void gl_renderer_set_integer_scaling(int on);
+/* [video] hd_menu_profile: 0 none, 1 Micro Machines V3. Set before the game runs. */
+void gl_renderer_set_hd_menu_profile(int profile);
 
 /* Scanline post-process (host display setting). on toggles the effect; strength
  * (0..1) is the depth of the dark gap between PS1 scanlines. Applied at the

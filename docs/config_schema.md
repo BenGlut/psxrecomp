@@ -1127,6 +1127,19 @@ are never affected. It pairs with the existing `fmv_filter` upscale choice
 `PSX_FMV_CHROMA=0|1` overrides it for one run and the `fmv_chroma` TCP
 command switches it live.
 
+### HD textures in one game's menus (`hd_menu_profile`)
+
+```toml
+[video]
+hd_menu_profile = "none"   # default; or "micro-machines-v3"
+```
+
+Some menus draw their pictures into VRAM, copy them and draw the copies, which
+loses HD replacements or moves them by half a pixel. The renderer knows how one
+game does this: `"micro-machines-v3"` keeps its HD map through the menus and
+aligns its HD titles. OpenGL, with a texture pack and an internal resolution
+above 1x. Leave it out for every other game.
+
 ### Whole-pixel scaling (`integer_scaling`)
 
 ```toml
