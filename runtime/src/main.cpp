@@ -1287,7 +1287,7 @@ static void psx_launcher_hide_mod_owned_rows(RecompLauncherCGameInfo* gi) {
     gi->has_vsync_vrr = 1;
 #endif
 #ifdef RECOMP_LAUNCHER_HAS_FRAME_GENERATION_HIDDEN
-    gi->frame_generation_hidden = 0; /* Supported host presentation preference. */
+    gi->frame_generation_hidden = 1; /* Retired: gl_renderer_set_frame_generation does nothing. */
 #endif
     gi->has_supersampling = 0;       /* Display: Internal resolution (and the
                                       * legacy Supersampling cycle) */

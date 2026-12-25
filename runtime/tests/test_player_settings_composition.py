@@ -137,7 +137,7 @@ insert=r'''
     assert(g_video_aspect_num==21 && g_video_aspect_den==9);
     RecompLauncherCGameInfo offered{};
     psx_launcher_hide_mod_owned_rows(&offered);
-    assert(!offered.frame_generation_hidden);
+    assert(offered.frame_generation_hidden);
     set_environment("PSX_LOW_LATENCY_INPUT","1");
 '''+env+r'''
     assert(g_low_latency_input);
