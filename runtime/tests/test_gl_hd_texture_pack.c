@@ -18,7 +18,6 @@ static void fg_fixture_present(int generated);
 const GpuRenderBackend* vk_backend_get(void) { return NULL; }
 void present_shot_done(int ok) { (void)ok; }
 int host_osd_needs_present(void) { return 0; }
-int gpu_ws_display_width(void) { return 320; }
 int psx_present_vsync_owns_cadence(void) { return 0; }
 void latency_ring_mark(LatencyStage stage) { (void)stage; }
 void psx_host_sleep_ms(unsigned ms) { SDL_Delay(ms); }
