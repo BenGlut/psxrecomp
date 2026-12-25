@@ -698,6 +698,15 @@ int main(int argc,char** argv) {
                   with?"the fallback supplies a texture the configured pack lacks":"no fallback: that texture stays native");
             gpu_hd_textures_release_image(&image);
         }
+        /* Numeric names in replacements/, the folder of the hashed format. */
+        snprintf(spare_root,sizeof(spare_root),"%s/numeric",argv[1]);
+        snprintf(spare_png,sizeof(spare_png),"%s/replacements/%x-0.png",spare_root,spare_keys[1]);
+        bf=fopen(spare_png,"wb"); check(bf!=NULL,"numeric PNG open");
+        if(bf){check(png_write_rgba(bf,beetle_rgba,16,16),"numeric PNG fixture");fclose(bf);}
+        gpu_hd_textures_set_fallback(NULL);
+        check(gpu_hd_textures_configure(spare_root,1,0,error,sizeof(error)),"numeric names in replacements open");
+        state(); gr_vram_transfer_in(512,0,4,4,extra_words); wait_ready(0);
+        snprintf(spare_root,sizeof(spare_root),"%s/beetle-fallback",argv[1]);
         gpu_hd_textures_set_fallback("no such folder");
         check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"a missing fallback does not stop the pack");
         gpu_hd_textures_set_fallback(spare_root);
