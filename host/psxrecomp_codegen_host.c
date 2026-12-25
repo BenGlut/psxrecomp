@@ -1872,18 +1872,139 @@ static void sync_project_disc_cfg_to_product(const char* near_exe) {
     write_line_file(dst, body);
 }
 
+/* A relative path in settings.toml counts from the file's own folder, so the
+ * setup host's `dir = "saves"` names <root>/saves there and
+ * <root>/build-release/saves once the file sits beside the product. An install
+ * whose setup saved no settings keeps its cards in <root>/saves. The helpers
+ * below keep both on <root>/saves. */
+
+/* When `line` is `dir`, `card1` or `card2` with a relative path in quotes:
+ * where the path starts. NULL for anything else, which stays as it is. */
+static const char* relative_card_value(const char* line, const char* end,
+                                       const char** value_end) {
+    static const char* const keys[] = { "dir", "card1", "card2" };
+    const char* p = line;
+    const char* q;
+    size_t i, n = 0;
+    char quote;
+
+    while (p < end && (*p == ' ' || *p == '\t')) ++p;
+    for (i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        n = strlen(keys[i]);
+        if ((size_t)(end - p) > n && memcmp(p, keys[i], n) == 0 &&
+            (p[n] == ' ' || p[n] == '\t' || p[n] == '='))
+            break;
+    }
+    if (i == sizeof(keys) / sizeof(keys[0]))
+        return NULL;
+    p += n;
+    while (p < end && (*p == ' ' || *p == '\t')) ++p;
+    if (p == end || *p != '=')
+        return NULL;
+    ++p;
+    while (p < end && (*p == ' ' || *p == '\t')) ++p;
+    if (p == end || (*p != '"' && *p != '\''))
+        return NULL;
+    quote = *p++;
+    q = p;
+    while (q < end && *q != quote) ++q;
+    if (q == end || q == p)              /* open, empty, or a """ string */
+        return NULL;
+    if (*p == '/' || *p == '\\' || (q - p > 1 && p[1] == ':'))
+        return NULL;                     /* absolute */
+    *value_end = q;
+    return p;
+}
+
+/* The settings text for a product one level below the project root: "../"
+ * before each relative [memcard] path. Returns a new buffer, or NULL when the
+ * text must be copied as it is: nothing to change, or the product folder
+ * already holds a file or folder with one of those names, which are the
+ * player's cards. */
+static char* card_paths_from_product(const char* text, size_t len,
+                                     const char* product_dir, size_t* out_len) {
+    const char* p = text;
+    const char* end = text + len;
+    char* out;
+    size_t o = 0;
+    int in_memcard = 0, changed = 0;
+
+    /* At most three keys count, but a hand-edited file may repeat them. */
+    if (len > (size_t)-1 / 4 || !(out = (char*)malloc(len * 4 + 1)))
+        return NULL;
+    while (p < end) {
+        const char* nl = (const char*)memchr(p, '\n', (size_t)(end - p));
+        const char* next = nl ? nl + 1 : end;
+        const char* s = p;
+        const char* value;
+        const char* value_end = NULL;
+
+        while (s < next && (*s == ' ' || *s == '\t')) ++s;
+        if (s < next && *s == '[') {
+            ++s;
+            while (s < next && (*s == ' ' || *s == '\t')) ++s;
+            in_memcard = next - s > 7 && memcmp(s, "memcard", 7) == 0;
+            for (s += in_memcard ? 7 : 0; in_memcard && s < next && *s != ']'; ++s)
+                if (*s != ' ' && *s != '\t') in_memcard = 0;
+        }
+        value = in_memcard ? relative_card_value(p, next, &value_end) : NULL;
+        if (value) {
+            char rel[1100], there[2300];
+            size_t n = (size_t)(value_end - value);
+            if (n >= sizeof(rel)) { free(out); return NULL; }
+            memcpy(rel, value, n);
+            rel[n] = '\0';
+            if (!join_path(there, sizeof(there), product_dir, rel) ||
+                path_is_dir(there) || path_is_file(there)) {
+                free(out);
+                return NULL;
+            }
+            memcpy(out + o, p, (size_t)(value - p));
+            o += (size_t)(value - p);
+            memcpy(out + o, "../", 3);
+            o += 3;
+            p = value;
+            changed = 1;
+        }
+        memcpy(out + o, p, (size_t)(next - p));
+        o += (size_t)(next - p);
+        p = next;
+    }
+    if (!changed) { free(out); return NULL; }
+    *out_len = o;
+    return out;
+}
+
+/* The whole file in a new buffer, or NULL. */
+static char* read_whole_file(FILE* f, size_t* out_len) {
+    size_t cap = 16384, len = 0, n;
+    char* buf = (char*)malloc(cap);
+    while (buf && (n = fread(buf + len, 1, cap - len, f)) != 0) {
+        len += n;
+        if (len == cap) {
+            char* more = (char*)realloc(buf, cap *= 2);
+            if (!more) free(buf);
+            buf = more;
+        }
+    }
+    if (buf && ferror(f)) { free(buf); buf = NULL; }
+    *out_len = len;
+    return buf;
+}
+
 /* Give the product the settings saved beside the setup exe, when it has none.
  *
  * The setup host and the product each read settings.toml beside their own
  * exe, so the first start of the product lost the settings made in the
- * setup launcher. Every byte is copied. An existing product settings file,
- * even an empty one, is the player's and is left alone: the copy is written
- * to a temporary file that this call creates new, and is put in place only
- * when nothing has the product name yet. */
+ * setup launcher. Every byte is copied, except that a relative [memcard]
+ * value gains the climb to the root (card_paths_from_product). An existing
+ * product settings file, even an empty one, is the player's and is left alone:
+ * the copy is written to a temporary file that this call creates new, and is
+ * put in place only when nothing has the product name yet. */
 static void sync_project_settings_to_product(const char* near_exe) {
-    char dir[1100], src[1200], dst[1200], tmp[1250];
-    unsigned char bytes[16384];
-    size_t n;
+    char dir[1100], parent[1100], src[1200], dst[1200], tmp[1250];
+    char* bytes;
+    size_t n = 0, done = 0;
     int ok = 1;
     FILE* in;
     FILE* existing;
@@ -1908,47 +2029,58 @@ static void sync_project_settings_to_product(const char* near_exe) {
         fclose(in);
         return;
     }
+    bytes = read_whole_file(in, &n);
+    fclose(in);
+    if (!bytes) {
+        fprintf(stderr, "psxrecomp-codegen: could not read %s\n", src);
+        return;
+    }
+    if (dirname_copy(parent, sizeof(parent), dir) &&
+        host_paths_same_file(parent, g_project_root)) {
+        size_t moved_len = 0;
+        char* moved = card_paths_from_product(bytes, n, dir, &moved_len);
+        if (moved) {
+            free(bytes);
+            bytes = moved;
+            n = moved_len;
+        }
+    }
     if (snprintf(tmp, sizeof(tmp), "%s.setup.tmp", dst) >= (int)sizeof(tmp)) {
-        fclose(in);
+        free(bytes);
         return;
     }
 #if defined(_WIN32)
     out = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (out == INVALID_HANDLE_VALUE) {
-        fclose(in);
+        free(bytes);
         return;
     }
 #else
     out = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0666);
     if (out < 0) {
-        fclose(in);
+        free(bytes);
         return;
     }
 #endif
-    while (ok && (n = fread(bytes, 1, sizeof(bytes), in)) != 0) {
-        size_t done = 0;
-        while (done < n) {
+    while (done < n) {
 #if defined(_WIN32)
-            DWORD written = 0;
-            if (!WriteFile(out, bytes + done, (DWORD)(n - done), &written, NULL) || !written) {
-                ok = 0;
-                break;
-            }
-#else
-            ssize_t written = write(out, bytes + done, n - done);
-            if (written <= 0) {
-                if (written < 0 && errno == EINTR)
-                    continue;
-                ok = 0;
-                break;
-            }
-#endif
-            done += (size_t)written;
+        DWORD written = 0;
+        if (!WriteFile(out, bytes + done, (DWORD)(n - done), &written, NULL) || !written) {
+            ok = 0;
+            break;
         }
+#else
+        ssize_t written = write(out, bytes + done, n - done);
+        if (written <= 0) {
+            if (written < 0 && errno == EINTR)
+                continue;
+            ok = 0;
+            break;
+        }
+#endif
+        done += (size_t)written;
     }
-    if (ferror(in))
-        ok = 0;
-    fclose(in);
+    free(bytes);
 #if defined(_WIN32)
     if (!CloseHandle(out))
         ok = 0;
