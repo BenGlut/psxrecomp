@@ -967,6 +967,20 @@ int main(int argc,char** argv) {
         GpuHdTextureImage image={0};
         check(!gpu_hd_textures_acquire_draw(texture_page,0,0,bounds,0,0,&image),"the fallback is gone with the next configure");
         gpu_hd_textures_release_image(&image);
+        /* A folder with two packs is refused: alone it is an error, with a
+         * fallback the fallback is loaded. A running session stays. */
+        char refused_root[2304]; snprintf(refused_root,sizeof(refused_root),"%s/two-packs",argv[1]);
+        gpu_hd_textures_set_fallback(spare_root);
+        check(!gpu_hd_textures_configure(refused_root,1,0,error,sizeof(error)) && error[0],"a refused folder does not replace a running session");
+        gpu_hd_textures_shutdown();
+        gpu_hd_textures_set_fallback(NULL);
+        check(!gpu_hd_textures_configure(refused_root,1,0,error,sizeof(error)) && error[0],"a folder with two packs is refused");
+        gpu_hd_textures_set_fallback(spare_root);
+        check(gpu_hd_textures_configure(refused_root,1,0,error,sizeof(error)) && !error[0],"a refused folder leaves the fallback");
+        state(); gr_vram_transfer_in(512,0,4,4,extra_words); wait_ready(0);
+        gpu_hd_textures_set_fallback(NULL);
+        check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"back to the Beetle session");
+        state(); gr_vram_transfer_in(512,0,4,4,extra_words);
     }
     /* Render thread: residency follows the recorded command stream and the
      * render thread's VRAM copy. The emulation thread writes its array and

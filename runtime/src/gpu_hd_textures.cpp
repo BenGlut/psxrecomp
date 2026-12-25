@@ -360,8 +360,8 @@ void dump_query(const HdTextureDrawQuery& query, int semi) {
 }
 }
 
-extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
-                                          int dump, char* error, size_t capacity) {
+static int configure_pack(const char* root, int replacements,
+                          int dump, char* error, size_t capacity) {
     if (error && capacity) error[0] = 0;
     if ((!root || !root[0]) && !replacements && !dump) {
         gpu_hd_textures_shutdown(); return 1;
@@ -494,6 +494,25 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
     } catch (const std::exception& exception) {
         fail(error, capacity, exception.what()); return 0;
     }
+}
+
+extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
+                                          int dump, char* error, size_t capacity) {
+    char problem[512]{};
+    if (configure_pack(root, replacements, dump, problem, sizeof(problem))) {
+        if (error && capacity) error[0] = 0;
+        return 1;
+    }
+    /* A configured pack that is refused must not take the fallback down with
+     * it. Not with dumping on, which needs the configured folder, and not over
+     * a running session, which stays as it was. */
+    if (!session && replacements && !dump && root && root[0] && !fallback_root.empty() && fallback_root != root) {
+        std::fprintf(stderr, "psxrecomp: texture pack '%s' left out: %s\n", root, problem);
+        const std::string spare = fallback_root;
+        return configure_pack(spare.c_str(), replacements, dump, error, capacity);
+    }
+    fail(error, capacity, problem);
+    return 0;
 }
 extern "C" void gpu_hd_textures_set_fallback(const char* root) {
     fallback_root = root ? root : "";
