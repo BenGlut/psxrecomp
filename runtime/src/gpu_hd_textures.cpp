@@ -607,17 +607,25 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
         lease.reset(new (std::nothrow) Lease);
         if (!lease) return 0;
         ++session->diag.matched_draws;
-        hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
-        if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
-                                          match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+        const uint64_t cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
+        /* An image already uploaded needs no decoded pixels: a scene larger
+         * than the decode budget would otherwise evict and decode forever. */
+        uint32_t gl_width = 0, gl_height = 0;
+        if (allow_gl_cache && gl_renderer_hd_texture_cached(cache_key, generation, &gl_width, &gl_height)) {
+            image->width = gl_width; image->height = gl_height; image->stride = gl_width * 4u;
+        } else {
+            hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
+            if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
+                                              match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+            image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
+            image->height = lease->beetle.height; image->stride = lease->beetle.stride;
+        }
         const unsigned pixels_per_word = 4u >> query.depth;
-        image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
-        image->height = lease->beetle.height; image->stride = lease->beetle.stride;
         image->source_width = match.upload_width_words * pixels_per_word;
         image->source_height = match.upload_height;
         image->origin_u = query.u_first - (match.source_word_x * pixels_per_word + (query.u_first % pixels_per_word));
         image->origin_v = query.v_first - match.source_y;
-        image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
+        image->cache_key = cache_key;
         image->alpha_mode = match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED ? 5 : 1;
     } else {
         try {
