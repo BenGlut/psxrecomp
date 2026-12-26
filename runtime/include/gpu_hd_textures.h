@@ -76,6 +76,15 @@ void gpu_hd_textures_reset_tracking(void);
  * Beetle-keyed upload rectangles seen this session whose restored words still
  * carry the same key. */
 void gpu_hd_textures_restage(void);
+/* Emulation thread: give an HD picture to a texture the game makes itself, so
+ * that no pack made ahead can have it. words are the texture as the game
+ * uploads it (width_words x height); palette_hash as in hd_texture_pack.h.
+ * Works beside a pack in the Beetle format (or a fallback one) and gives way to
+ * its files. Kept until the pack is configured or loaded again.
+ * Returns 1 when the picture is there, 0 otherwise: the texture stays native. */
+int gpu_hd_textures_add_picture(const uint16_t* words, int width_words, int height,
+                                uint32_t palette_hash, const uint8_t* rgba,
+                                uint32_t width, uint32_t picture_height);
 /* Savestate sidecar: the Beetle upload residency at save time, bound to a
  * CRC of the whole native VRAM. Loading it after a restage restores the
  * identities only if the restored VRAM is exactly the VRAM they described,

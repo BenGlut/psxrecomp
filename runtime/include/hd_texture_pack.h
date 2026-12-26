@@ -89,6 +89,18 @@ int hd_texture_pack_create(const char* explicit_root,
  * before tracking starts. Returns 1 on success; on failure pack is unchanged. */
 int hd_texture_pack_add_missing(HdTexturePack* pack, const char* other_root,
                                 char* error, size_t error_capacity);
+/* Add a picture made while the game runs, for one upload hash: RGBA rows, top
+ * first, copied. palette_hash may be HD_TEXTURE_PALETTE_INDEXED. The files of
+ * the pack win: a texture they already replace, for any palette, is left alone.
+ * Added pictures stay until the pack is destroyed, at most
+ * HD_TEXTURE_ADDED_MAX_BYTES of them as kept in memory, and do not change the pack's identity.
+ * The caller keeps other users of the pack out during the call.
+ * Returns 1 when the picture is there (also when it was added before), 0 when
+ * the pack's files win or the room is used up, -1 on a bad argument. */
+#define HD_TEXTURE_ADDED_MAX_BYTES (64u * 1024u * 1024u)
+int hd_texture_pack_add_picture(HdTexturePack* pack, uint32_t texture_hash,
+                                uint32_t palette_hash, const uint8_t* rgba,
+                                uint32_t width, uint32_t height);
 void hd_texture_pack_destroy(HdTexturePack* pack);
 void hd_texture_pack_get_info(const HdTexturePack* pack,
                               HdTexturePackInfo* out_info);
