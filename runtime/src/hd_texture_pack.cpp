@@ -1876,9 +1876,12 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
             }
         }
         /* 16bpp pictures first: one sent straight to the screen shows from its
-         * first frame, with nothing before it that could ask for the decode. */
-        std::stable_partition(work_items.begin(), work_items.end(),
-            [](const auto& item) { return static_cast<uint32_t>(item.first) == 0; });
+         * first frame, with nothing before it that could ask for the decode.
+         * Not when there are many (a game's backdrops): they would take the
+         * whole budget, and are asked for as they come. */
+        const auto is_16bpp = [](const auto& item) { return static_cast<uint32_t>(item.first) == 0; };
+        if (std::count_if(work_items.begin(), work_items.end(), is_16bpp) <= 32)
+            std::stable_partition(work_items.begin(), work_items.end(), is_16bpp);
         std::vector<std::shared_ptr<DecodedImage>> images(work_items.size());
         std::vector<unsigned char> status(work_items.size(), tp::kPending);
         tp::Budget budget(max_bytes - r.bytes);

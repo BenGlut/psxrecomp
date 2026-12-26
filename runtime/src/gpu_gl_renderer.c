@@ -1235,6 +1235,7 @@ static int pack_dirty_hit(int x0, int y0, int x1, int y1) {
 
 /* ---- exact pending-upload rect list (see s_up_rects comment) ------------- */
 static void flush_cpu_upload(void);   /* fwd: overflow flushes then re-adds */
+static void hd_show_uploaded_pictures(const DirtyRect *rects, int nrects);
 
 /* Add an uploaded rect. Merges ONLY when the merge adds no uncovered pixels:
  * containment either way, or an extension within the same row-band / column-
@@ -2895,6 +2896,7 @@ static void flush_cpu_upload(void) {
     }
     hr_end();
     hiw_mirror_uploads(rects, nrects);
+    hd_show_uploaded_pictures(rects, nrects);
     if (diag) s_rt_up_diag[5] += SDL_GetPerformanceCounter() - draw_t0;
 }
 
@@ -10962,6 +10964,53 @@ static void hd_picture_at(const GpuHdTextureImage *hd, int u, int v, const int a
         if (x < T->x1 && x + w > T->x0) hd_picture_quad(T->fbo, s_out_scale, x - T->x0, y, w, h);
     }
 }
+/* The picture `hd` over `area` (from its origin) and whole over each of `copies`, in the high-resolution surface. */
+static void hd_picture_paint(const GpuHdTextureImage *hd, GLuint tex, const int area[4], int copies[][4], int n) {
+    if (s_hiw) {
+        hiw_ensure(area[0], area[0] + area[2]);
+        for (int i = 0; i < n; i++) hiw_ensure(copies[i][0], copies[i][0] + copies[i][2]);
+    }
+    hiw_flush_queue();
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);   /* alpha and stencil hold the mask bit */
+    /* A replacement's white is 255, an upload's is 248 (k*8). */
+    glEnable(GL_BLEND);
+    p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
+    p_glBlendColor(248.f / 255.f, 248.f / 255.f, 248.f / 255.f, 1.f);
+    p_glBlendFuncSeparate(PSXGL_CONSTANT_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
+    p_glUseProgram(s_present_prog);
+    p_glUniform1i(s_present_uTex, 0);
+    p_glActiveTexture(PSXGL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    present_set_gamma(s_present_uGamma, 0);
+    present_set_sharp(0, 0, 0, 0, 0);
+    PRESENT_SCANLINE(0.0f, 0, 0);
+    p_glBindVertexArray(s_present_vao);
+    hd_picture_at(hd, hd->origin_u, hd->origin_v, area);
+    for (int i = 0; i < n; i++) hd_picture_at(hd, 0, 0, copies[i]);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    hr_end();
+}
+/* A picture the game copies into the picture it is building (a room's backdrop, a full screen under what is then drawn)
+ * is never drawn either. When the pack replaces the upload, its HD picture goes over it as soon as it has landed: what
+ * the game draws next lies on top. Until the picture is decoded the native one stays; the next copy shows it. */
+static void hd_show_uploaded_pictures(const DirtyRect *rects, int nrects) {
+    if (!s_hd_native_authority) return;
+    for (int i = 0; i < nrects; i++) {
+        const int area[4] = {rects[i].x0, rects[i].y0, rects[i].x1 - rects[i].x0 + 1, rects[i].y1 - rects[i].y0 + 1};
+        GpuHdTextureImage hd = {0};
+        uint64_t serial = 0;
+        if (!gpu_hd_textures_acquire_display(area[0], area[1], area[2], area[3], &hd, &serial)) continue;
+        const GLuint tex = hd_gl_texture(&hd);
+        if (tex) {
+            hd_picture_paint(&hd, tex, area, NULL, 0);
+            gpu_hd_textures_note_displayed();
+        }
+        gpu_hd_textures_release_image(&hd);
+    }
+}
 static void hd_show_display_picture(int x, int y, int w, int h) {
     static uint64_t shown[2][2];   /* one for each display buffer: upload, pack generation */
     if (!s_hd_native_authority) return;
@@ -10974,32 +11023,7 @@ static void hd_show_display_picture(int x, int y, int w, int h) {
         int copies[4][4];
         /* The other display buffer too: a fade may be drawn on it before it is shown. */
         const int n = gpu_hd_textures_display_copies(serial, copies, 4);
-        if (s_hiw) {
-            hiw_ensure(x, x + w);
-            for (int i = 0; i < n; i++) hiw_ensure(copies[i][0], copies[i][0] + copies[i][2]);
-        }
-        hiw_flush_queue();
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_STENCIL_TEST);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);   /* alpha and stencil hold the mask bit */
-        /* A replacement's white is 255, an upload's is 248 (k*8). */
-        glEnable(GL_BLEND);
-        p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
-        p_glBlendColor(248.f / 255.f, 248.f / 255.f, 248.f / 255.f, 1.f);
-        p_glBlendFuncSeparate(PSXGL_CONSTANT_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
-        p_glUseProgram(s_present_prog);
-        p_glUniform1i(s_present_uTex, 0);
-        p_glActiveTexture(PSXGL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        present_set_gamma(s_present_uGamma, 0);
-        present_set_sharp(0, 0, 0, 0, 0);
-        PRESENT_SCANLINE(0.0f, 0, 0);
-        p_glBindVertexArray(s_present_vao);
-        hd_picture_at(&hd, hd.origin_u, hd.origin_v, area);
-        for (int i = 0; i < n; i++) hd_picture_at(&hd, 0, 0, copies[i]);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        hr_end();
+        hd_picture_paint(&hd, tex, area, copies, n);
         int known = 0;
         for (int i = 0; i < 2; i++) known |= shown[i][0] == serial && shown[i][1] == hd.generation;
         if (!known) {
