@@ -679,22 +679,20 @@ static void displayed_picture_scene(const char* root) {
     if(f){check(png_write_rgba(f,rgba,64,64),"displayed picture fixture writes");fclose(f);}
     check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"displayed picture session opens");
     state();gr_vram_transfer_in(0,0,16,16,words);gr_vram_transfer_in(0,256,16,16,words);
-    capture();check(sample(8,5)[1]>200,"the upload alone is native");
-    uint8_t native_white=sample(8,40)[0];
+    capture();check(sample(8,5)[0]>200 && sample(8,5)[1]<20,"a preloaded picture shows as soon as it is uploaded");
     memcpy(before,vram,sizeof before);
     GpuHdTextureDiag diag;
-    for(int n=0;n<2000;++n) {
-        gl_renderer_present_vram(0,0,16,16,0,0);
-        gpu_hd_textures_get_diag(&diag);if(diag.displayed_pictures)break;SDL_Delay(1);
-    }
-    check(diag.displayed_pictures==1,"the picture on display is replaced");
+    gl_renderer_present_vram(0,0,16,16,0,0);
+    gpu_hd_textures_get_diag(&diag);check(diag.displayed_pictures>0,"the pictures shown are counted");
     capture();
     check(sample(8,5)[0]>200 && sample(8,5)[1]<20,"its HD detail is on screen, the right way up");
     check(sample(8,58)[1]>200 && sample(60,40)[0]<8,"and nowhere else");
-    check(sample(8,40)[0]==native_white,"white is as bright as the native upload's");
+    check(sample(8,40)[0]==248,"white is as bright as a native upload's");
     gl_renderer_present_vram(0,0,16,16,0,0);gl_renderer_present_vram(0,256,16,16,0,0);
+    gpu_hd_textures_get_diag(&diag);
+    const uint64_t shown=diag.displayed_pictures;
     gl_renderer_present_vram(0,0,16,16,0,0);gpu_hd_textures_get_diag(&diag);
-    check(diag.displayed_pictures==2,"each display buffer counts once");
+    check(diag.displayed_pictures==shown,"each display buffer counts once");
     gl_renderer_sync_cpu();
     check(!memcmp(before,vram,sizeof before),"guest VRAM keeps the native picture");
     /* A fade: half black over the screen. The HD line stays under it. */
@@ -702,7 +700,7 @@ static void displayed_picture_scene(const char* root) {
     gr_draw_flat_rect(0,0,16,16,0);gr_set_semi_transparency(0,0);
     gl_renderer_present_vram(0,0,16,16,0,0);capture();
     check(sample(8,5)[0]>90 && sample(8,5)[0]<160 && sample(8,5)[1]<20,"a fade darkens the HD picture");
-    gpu_hd_textures_get_diag(&diag);check(diag.displayed_pictures==2,"a faded display is not that picture any more");
+    gpu_hd_textures_get_diag(&diag);check(diag.displayed_pictures==shown,"a faded display is not painted again");
     /* The fade starts on the buffer that was never shown: no jump back to native. */
     gr_vram_transfer_in(0,0,16,16,words);gr_vram_transfer_in(0,256,16,16,words);
     gl_renderer_present_vram(0,0,16,16,0,0);
@@ -711,7 +709,45 @@ static void displayed_picture_scene(const char* root) {
     check(sample(8,5)[0]>90 && sample(8,5)[0]<160 && sample(8,5)[1]<20,"the hidden buffer had the HD picture before its fade");
     gr_vram_transfer_in(0,0,16,16,words);gr_fill_rect(4,4,2,2,0);
     gl_renderer_present_vram(0,0,16,16,0,0);capture();
-    check(sample(40,5)[0]<100,"a display with something drawn on it stays native");
+    check(sample(18,18)[0]<20 && sample(18,18)[1]<20,"what is drawn on it stays on top of it");
+    check(sample(40,5)[0]>200,"and the HD picture stays around it");
+}
+
+/* A picture the game sends to the buffer it is building and draws over (a room's
+ * backdrop) is never sampled: the pack's picture goes over it when the upload
+ * lands, what is drawn next lies on top, and guest VRAM keeps the native one. */
+static void copied_picture_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/copied",root);
+    static uint16_t words[16*16],other[16*16],before[1024*512];static uint8_t rgba[64*64*4];
+    for(int i=0;i<16*16;++i) { words[i]=0x0421*(1+((i/16)&1)); other[i]=0x1084; }
+    for(int y=0;y<64;++y) for(int x=0;x<64;++x) {
+        uint8_t* p=rgba+(y*64+x)*4; p[0]=p[1]=p[2]=0; p[3]=255;
+        if(y==5) p[0]=255;
+    }
+    snprintf(path,sizeof path,"%s/replacements/%x-0.png",dir,hd_texture_crc32_words_le(words,16*16));
+    FILE* f=fopen(path,"wb");check(f!=NULL,"copied picture fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,64),"copied picture fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"copied picture session opens");
+    state();
+    for(int n=0;n<2000;++n) {       /* shown by the first copy that finds it decoded */
+        gr_vram_transfer_in(0,256,16,16,words);capture_at(256);
+        if(sample(8,5)[0]>200)break;SDL_Delay(1);
+    }
+    check(sample(8,5)[0]>200 && sample(8,5)[1]<20,"a copy that nothing samples shows its HD picture");
+    check(sample(8,40)[0]<20,"and the whole picture is the pack's");
+    memcpy(before,vram,sizeof before);
+    gr_vram_transfer_in(0,256,16,16,words);capture_at(256);
+    check(sample(8,5)[0]>200,"every later copy shows it at once");
+    gr_draw_flat_rect(0,256,4,4,0x03e0);capture_at(256);
+    check(sample(8,5)[1]>200 && sample(8,5)[0]<20,"what is drawn next lies on top");
+    check(sample(40,5)[0]>200,"the HD picture stays around it");
+    gl_renderer_present_vram(0,256,16,16,0,0);capture_at(256);
+    check(sample(8,5)[1]>200,"the present does not paint it again over that");
+    gl_renderer_sync_cpu();
+    check(!memcmp(before+256*1024+8,vram+256*1024+8,8*sizeof before[0]),"guest VRAM keeps the native copy");
+    gr_vram_transfer_in(0,256,16,16,other);capture_at(256);
+    check(sample(40,5)[0]<100 && sample(40,5)[0]==sample(40,40)[0],"a copy the pack does not know stays native");
 }
 
 /* A see-through box whose artwork fills a native hole (a smoother corner) is
@@ -1628,6 +1664,7 @@ int main(int argc,char** argv) {
     several_uploads_scene(argv[1]);
     hole_blend_scene(argv[1]);
     displayed_picture_scene(argv[1]);
+    copied_picture_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();
