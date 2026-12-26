@@ -184,6 +184,10 @@ Methods: `bpe_container` (`tools/bpe_container.py`): block-wise byte-pair
 expansion, `u32 size, u32 magic, {u32 block size, pair table, symbols}*, 0`. The
 magic is a required parameter.
 
+`gzip_member`: one standard gzip member (RFC 1952) at `file_offset`, with its CRC and
+size checked. `consumed` is the member's own length; what follows it in the file is
+not read, so an archive of several members takes one entry for each.
+
 A packed image is rarely all code (its BSS, tables and replaced overlay area are
 data). Use `fixed_address_extents` on the prepared file to name only the code runs,
 each with its `sha256`, so data is never a producer: a data run decoded as code

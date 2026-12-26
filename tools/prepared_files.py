@@ -30,6 +30,7 @@ Methods are decoders over bytes only; they never see a path, the disc, or the
 profile's other sections.
 """
 import hashlib
+import zlib
 
 import bpe_container
 
@@ -46,9 +47,30 @@ def _bpe_container(data, spec):
     return bpe_container.decode(data, magic=number(spec['magic']), offset=0)
 
 
+def _gzip_member(data, spec):
+    """One gzip member (RFC 1952): header, deflate stream, CRC-32 and size.
+
+    Bytes after the member (padding, the next member) are left unread, and a
+    member cut short is refused: zlib reports it only by never ending. The
+    output is bounded by the declared size, so a wrong offset cannot expand
+    without limit."""
+    limit = number(spec['size'])
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        output = decoder.decompress(data, limit + 1)
+    except zlib.error as exc:
+        raise ValueError(str(exc)) from exc
+    if len(output) > limit:
+        raise ValueError(f'more than the declared {limit:#x} bytes')
+    if not decoder.eof:
+        raise ValueError('the gzip member is cut short')
+    return output, len(data) - len(decoder.unused_data)
+
+
 # method -> (decoder(data_from_source_offset, spec) -> (output, consumed),
 #            keys the spec must declare beyond the common ones)
-METHODS = {'bpe_container': (_bpe_container, ('magic',))}
+METHODS = {'bpe_container': (_bpe_container, ('magic',)),
+           'gzip_member': (_gzip_member, ())}
 COMMON_KEYS = ('name', 'method', 'source', 'consumed', 'source_sha256', 'size', 'sha256')
 
 

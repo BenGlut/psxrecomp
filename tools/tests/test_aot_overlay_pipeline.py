@@ -1,6 +1,7 @@
 """Method contracts use invented bytes; no game assets or historical captures."""
 import base64
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -1266,6 +1267,28 @@ class PreparedImageTests(unittest.TestCase):
                        consumed=0, source_sha256=sha(b''), size=0)
         with self.assertRaises(prepared_files.PreparedError):
             prepared_files.prepare(FakeDisc({'PACK.BIN': packed}), dict(prepared_files=[spec, chained]))
+
+    def test_gzip_members_are_read_one_by_one_from_an_archive(self):
+        first, second = (gzip.compress(body, mtime=0) for body in (self.CODE, self.OVERLAY))
+        archive = b'HEAD' + first + b'\0\0' + second
+
+        def spec(name, offset, packed, body, **change):
+            return {**dict(name=name, method='gzip_member', source=dict(file='PACK.BIN', file_offset=offset),
+                           consumed=len(packed), source_sha256=sha(packed), size=len(body), sha256=sha(body)), **change}
+        one = spec('PREPARED/ONE', 4, first, self.CODE)
+        two = spec('PREPARED/TWO', 6 + len(first), second, self.OVERLAY)
+        view = prepared_files.prepare(FakeDisc({'PACK.BIN': archive}), dict(prepared_files=[one, two]))
+        self.assertEqual((view.read('PREPARED/ONE'), view.read('PREPARED/TWO')), (self.CODE, self.OVERLAY))
+        damaged = bytearray(archive)
+        damaged[4 + len(first) - 8] ^= 1                                # the CRC of the first member
+        cases = [(archive, dict(one, source=dict(file='PACK.BIN', file_offset=5)), 'does not decode'),
+                 (archive, dict(one, size=len(self.CODE) - 4), 'does not decode'),
+                 (archive, dict(one, consumed=len(first) + 2), 'consumed'),
+                 (archive[:-9], two, 'cut short'),
+                 (bytes(damaged), one, 'does not decode')]
+        for data, item, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(prepared_files.PreparedError, error):
+                prepared_files.prepare(FakeDisc({'PACK.BIN': data}), dict(prepared_files=[item]))
 
     def test_disc_set_accepts_any_listed_disc_and_rejects_others_naming_all(self):
         with tempfile.TemporaryDirectory() as directory:
