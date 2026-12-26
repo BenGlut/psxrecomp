@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import audit_aot_cache  # noqa: E402
 import compile_overlays  # noqa: E402
 
 
@@ -35,6 +36,20 @@ class StaticSplitTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_variants_over_the_same_bytes_share_one_range_list(self):
+        variants = [{'addr': 0x80100000 + i * 4, 'crc': crc, 'ranges': ranges,
+                     'symbol': f'ov_a_func_{0x80100000 + i * 4:08X}'}
+                    for i, (crc, ranges) in enumerate([
+                        (1, ((0x00100000, 0x40),)), (2, ((0x00100000, 0x40),)),
+                        (3, ((0x00100000, 0x40), (0x00200000, 8)))])]
+        text = compile_overlays.generate_overlay_dispatch(variants)
+        self.assertEqual(text.count('static const uint32_t psx_ov_static_ranges_'), 2)
+        path = os.path.join(self.tmp.name, 'dispatch.c')
+        Path(path).write_text(text, encoding='utf-8')
+        self.assertEqual(
+            audit_aot_cache.static_dispatch_identities(path),
+            [(v['addr'], v['crc'], [tuple(r) for r in v['ranges']]) for v in variants])
 
     def test_split_writes_dispatcher_prototypes_and_parts(self):
         parts = [part('ov_a', 'void ov_a_func_80100000(CPUState *cpu) {}',
