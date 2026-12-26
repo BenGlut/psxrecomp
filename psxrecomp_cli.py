@@ -49,6 +49,7 @@ EXIT_VERIFY = 3
 
 # A title's AOT overlay profile, relative to the project root. One that
 # declares "static_output" gets its static overlay shard built by `generate`.
+# A program of a set (docs/config_schema.md) names its own: [recompiler] aot_profile.
 AOT_PROFILE_RELPATH = Path("aot") / "overlays.json"
 # tools/aot_overlay_pipeline.py exit status: the profile describes another disc.
 AOT_PIPELINE_NOT_APPLICABLE = 3
@@ -1471,7 +1472,12 @@ def run_aot_static(
     title-specific: the profile's own static_output declaration decides
     whether a shard exists, and tools/aot_overlay_pipeline.py decides what is
     in it."""
-    profile = project_root / AOT_PROFILE_RELPATH
+    named = (load_sections(config).get("recompiler") or {}).get("aot_profile")
+    relpath = Path(str(named)) if named else AOT_PROFILE_RELPATH
+    profile = project_root / relpath
+    if named and not profile.is_file():
+        progress.error(f"[recompiler] aot_profile names no file: {profile}", code=EXIT_ERROR)
+        return None
     if not profile.is_file():
         return "none"
     try:
@@ -1481,7 +1487,7 @@ def run_aot_static(
         return None
     if not declared:
         progress.log(
-            f"{AOT_PROFILE_RELPATH.as_posix()} declares no static_output: this title "
+            f"{relpath.as_posix()} declares no static_output: this title "
             "ships its verified overlays another way (an audited DLL cache from "
             "aot_overlay_pipeline.py release), so Generate builds no static shard."
         )
@@ -1585,7 +1591,7 @@ def run_aot_static(
         if disc_matched_known:
             progress.error(
                 "this disc matches the digests game.toml [prepare_disc] declares, yet "
-                f"{AOT_PROFILE_RELPATH.as_posix()} does not apply to it: {reason}. The "
+                f"{relpath.as_posix()} does not apply to it: {reason}. The "
                 "title's AOT profile and its known-disc digests disagree; the title "
                 "must be fixed.",
                 code=EXIT_ERROR,

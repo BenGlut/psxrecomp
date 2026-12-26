@@ -109,6 +109,17 @@ class RunAotStaticTest(unittest.TestCase):
         self.assertFalse(Path(value('--work-dir')).exists())
         self.progress.event.assert_called_with('aot_static', status='built')
 
+    def test_a_program_of_a_set_uses_the_recipe_its_config_names(self):
+        self.profile(static_output='generated/overlays_static.c')
+        self.config.write_text('[game]\nid = "TEST-00002"\n[recompiler]\naot_profile = "aot/second.json"\n')
+        self.assertIsNone(self.run_step(), 'a named recipe that is missing never falls back to the default one')
+        self.assertIn('second.json', str(self.progress.error.call_args))
+        self.assertEqual(self.calls, [])
+        (self.root / 'aot' / 'second.json').write_text(json.dumps(dict(static_output='generated-2/overlays_static.c')))
+        self.assertEqual(self.run_step(), 'built')
+        cmd = self.command()
+        self.assertEqual(Path(cmd[cmd.index('--profile') + 1]), self.root / 'aot' / 'second.json')
+
     def test_reuse_status_and_force_and_legacy_codegen(self):
         self.profile(static_output='generated/overlays_static.c')
         self.assertEqual(self.run_step(['Reused 3 ...', 'RESULT_STATIC=reused x']), 'reused')

@@ -198,6 +198,10 @@ folder, one `settings.toml`, one set of key binds and one `saves` folder:
   states take the disc's position in the set (`_disc2`), so two programs with
   the same entry point never share a state file. Absent, the key means "every
   disc".
+- **`[recompiler] aot_profile`.** The program's own overlay recipe, relative to
+  the project root, when it is not `aot/overlays.json`. `generate` builds the
+  shard that recipe declares; the target passes the same file as
+  `GAME_OVERLAY_PROFILE`, next to `GAME_OVERLAY_STATIC_C`.
 - **One at a time.** The programs share the memory cards, so a second program
   started from the same folder is refused while the first runs.
 

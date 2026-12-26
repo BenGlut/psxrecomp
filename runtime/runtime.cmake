@@ -1734,6 +1734,7 @@ function(psxrecomp_add_runtime_target target)
         BOARD
         GAME_GENERATED_DISPATCH_C
         GAME_OVERLAY_STATIC_C
+        GAME_OVERLAY_PROFILE
         BIOS_GENERATED_FULL_C
         BIOS_GENERATED_DISPATCH_C
         DEBUG_PORT
@@ -1907,10 +1908,14 @@ function(psxrecomp_add_runtime_target target)
     else()
         set(_ov_static_game_linked FALSE)
     endif()
+    # A program of a set has its own profile: [recompiler] aot_profile in its config.
+    if(NOT PSXRT_GAME_OVERLAY_PROFILE)
+        set(PSXRT_GAME_OVERLAY_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/aot/overlays.json")
+    endif()
     psxrecomp_overlay_static_sources(_ov_static_sources _ov_static_present
         TARGET      "${target}"
         STATIC_C    "${PSXRT_GAME_OVERLAY_STATIC_C}"
-        PROFILE     "${CMAKE_CURRENT_SOURCE_DIR}/aot/overlays.json"
+        PROFILE     "${PSXRT_GAME_OVERLAY_PROFILE}"
         GAME_LINKED ${_ov_static_game_linked})
     if(_ov_static_present)
         set_source_files_properties(${_ov_static_sources} PROPERTIES GENERATED TRUE)
