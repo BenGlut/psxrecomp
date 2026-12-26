@@ -30,6 +30,14 @@ def cmake_rows(build):
         return out.read_text(encoding='utf-8').splitlines()
 
 
+class UnknownDispatchCountTests(unittest.TestCase):
+    def test_player_builds_count_unknown_dispatches(self):
+        source = (ROOT / 'runtime/src/debug_server.c').read_text(encoding='utf-8')
+        body = source.split('void psx_unknown_dispatch_record(', 1)[1].split('\n}\n', 1)[0]
+        self.assertLess(body.index('s_unknown_seq++'),
+                        body.index('if (!PSX_HAS_DIAGNOSTIC_RINGS) return;'))
+
+
 class TitleKeyTests(unittest.TestCase):
     def test_both_player_exceptions_default_false(self):
         rows = cmake_rows({})

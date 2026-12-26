@@ -42,6 +42,7 @@
 #include "psx_memory.h"
 #include "psx_bss.h"
 #include "crash_trace.h"
+#include "psx_diagnostics_policy.h"
 #include "psx_segment_miss.h"
 #include "start_refusal.h"
 #include "autocompile.h"   /* autocompile_degraded_reason — stamp a degraded
@@ -965,6 +966,7 @@ void psx_crash_trace_dump(const char *reason, void *seh_info) {
     {
         uint64_t total = crash_trace_unknown_seq_get();
         int avail = (total < UNKNOWN_DISPATCH_CAP) ? (int)total : UNKNOWN_DISPATCH_CAP;
+        if (!PSX_HAS_DIAGNOSTIC_RINGS) avail = 0;   /* counted, not kept */
         int count = avail < 50 ? avail : 50;
         append_fmt(buf, sizeof(buf), &pos,
             "  \"unknown_dispatch_tail\": {\n"

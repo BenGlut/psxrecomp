@@ -1165,8 +1165,10 @@ static int s_unknown_unique_count = 0;
 void psx_unknown_dispatch_record(uint32_t addr, uint32_t phys,
                                   uint32_t ra, uint32_t a0, uint32_t a1)
 {
-    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
+    /* Player builds keep the count, not the history: a total of zero must
+     * mean that nothing was missed. */
     uint64_t seq = s_unknown_seq++;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     UnknownDispatchEntry *e = &s_unknown_ring[seq & (UNKNOWN_DISPATCH_CAP - 1u)];
     e->seq   = seq;
     e->addr  = addr;
