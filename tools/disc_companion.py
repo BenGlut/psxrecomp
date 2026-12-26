@@ -34,6 +34,7 @@ KNOWN_LIBCRYPT_TRACKS = {
     "f193396e90ffa80cddd48cf5686d55d6fa6c6e84": "SLES-12965",
     "713af56bb5c6cb683411e993874a55bef4dfb8da": "SLES-22965",
     "b73a9f9334144c0435570668f024ef09a331bfa0": "SLES-32965",
+    "253c05e9e8dbe9251f31b3512fd251390483cb59": "SCES-02834",  # Crash Bash (Europe)
 }
 
 # Native warning metadata: the remaining LibCrypt serials.
