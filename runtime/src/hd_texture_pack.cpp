@@ -479,6 +479,7 @@ struct EntryRecord {
     std::string replacement_path;
     std::string logical_path;
     bool ambiguous = false;
+    bool added = false;    /* made while the game runs: no file */
 };
 
 using DecodedImage = psx_texpreload::Image;
@@ -727,6 +728,7 @@ struct HdTexturePack {
     size_t replacement_file_count = 0;
     size_t ambiguous_key_count = 0;
     size_t logical_mapping_count = 0;
+    size_t added_bytes = 0;                      /* hd_texture_pack_add_picture */
     uint64_t next_upload_serial = 1;
     /* A list: neither an added nor an erased upload moves the others, so the
      * index below stays valid. */
@@ -1064,6 +1066,51 @@ int hd_texture_pack_add_missing(HdTexturePack* pack, const char* other_root,
         return 1;
     } catch (const std::exception& exception) {
         write_error(error, error_capacity, exception.what());
+        return 0;
+    }
+}
+
+int hd_texture_pack_add_picture(HdTexturePack* pack, uint32_t texture_hash,
+                                uint32_t palette_hash, const uint8_t* rgba,
+                                uint32_t width, uint32_t height) {
+    if (!pack || !rgba || !width || !height || width > 8192 || height > 8192) return -1;
+    const uint64_t key = make_key(texture_hash, palette_hash);
+    const auto known = pack->entries.find(key);
+    if (known != pack->entries.end()) return known->second.added ? 1 : 0;
+    if (pack->texture_hashes.count(texture_hash))
+        for (const auto& entry : pack->entries)
+            if (entry.second.texture_hash == texture_hash && !entry.second.added) return 0;
+    const size_t need = static_cast<size_t>(width) * height * 4;
+    bool listed = false, new_texture = false;
+    try {
+        auto image = std::make_shared<DecodedImage>();
+        image->width = width;
+        image->height = height;
+        image->pixels.assign(rgba, rgba + need);
+        /* Kept compressed when that is smaller, as preloaded pictures are. */
+        psx_texpreload::Budget room(HD_TEXTURE_ADDED_MAX_BYTES - pack->added_bytes);
+        if (!image->pin(room)) return 0;
+        const size_t kept = image->pixels.capacity();
+        DecodeItem item;
+        item.bytes = kept;
+        item.image = std::move(image);
+        item.state = DecodeState::Ready;
+        item.pinned = true;    /* never evicted: there is no file to read again */
+        EntryRecord record;
+        record.texture_hash = texture_hash;
+        record.palette_hash = palette_hash;
+        record.added = true;
+        new_texture = pack->texture_hashes.insert(texture_hash).second;
+        pack->entries.emplace(key, std::move(record));
+        listed = true;
+        std::lock_guard<std::mutex> lock(pack->decode.mutex);
+        item.last_used = ++pack->decode.tick;
+        pack->decode.items[key] = std::move(item);
+        pack->added_bytes += kept;
+        return 1;
+    } catch (...) {
+        if (listed) pack->entries.erase(key);
+        if (new_texture) pack->texture_hashes.erase(texture_hash);
         return 0;
     }
 }

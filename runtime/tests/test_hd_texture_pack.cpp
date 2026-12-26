@@ -331,6 +331,45 @@ void test_scan_mapping(Fixture& fixture) {
 #endif
 }
 
+/* Pictures made while the game runs fill holes only, and never displace a file. */
+void test_add_picture() {
+    Fixture f;
+    auto* pack = open_pack(f.root); if (!pack) return;
+    const uint32_t before = hd_texture_pack_identity(pack);
+    std::vector<uint8_t> rgba(64 * 8 * 4, 7);
+    check(hd_texture_pack_add_picture(pack, f.upload_hash, HD_TEXTURE_PALETTE_INDEXED, rgba.data(), 64, 8) == 0,
+          "a texture the files replace is left alone");
+    check(hd_texture_pack_add_picture(pack, 1, 0, nullptr, 64, 8) == -1 &&
+              hd_texture_pack_add_picture(pack, 1, 0, rgba.data(), 0, 8) == -1 &&
+              hd_texture_pack_add_picture(nullptr, 1, 0, rgba.data(), 64, 8) == -1,
+          "bad arguments are refused");
+    std::vector<uint16_t> words(f.upload_words); words[0] ^= 0x1111;
+    const uint32_t hash = hd_texture_crc32_words_le(words.data(), words.size());
+    hd_texture_pack_track_upload(pack, 10, 20, 8, 4, words.data(), words.size(), nullptr);
+    auto q = query4(f.vram, 0, 31); HdTextureMatch match{};
+    check(hd_texture_pack_match(pack, &q, &match) == HD_TEXTURE_LOOKUP_NONE, "the new texture has no picture yet");
+    check(hd_texture_pack_add_picture(pack, hash, HD_TEXTURE_PALETTE_INDEXED, rgba.data(), 64, 8) == 1 &&
+              hd_texture_pack_match(pack, &q, &match) == HD_TEXTURE_LOOKUP_FOUND &&
+              match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED,
+          "a picture added after the upload is found, for any palette");
+    std::fill(rgba.begin(), rgba.end(), uint8_t(9));
+    check(hd_texture_pack_add_picture(pack, hash, HD_TEXTURE_PALETTE_INDEXED, rgba.data(), 64, 8) == 1,
+          "adding it again changes nothing");
+    hd_texture_pack_set_decode_budget(pack, 0);
+    HdTexturePixels pixels{};
+    check(hd_texture_pack_request_decode(pack, hash, HD_TEXTURE_PALETTE_INDEXED) == HD_TEXTURE_LOOKUP_FOUND &&
+              hd_texture_pack_acquire_decoded(pack, hash, HD_TEXTURE_PALETTE_INDEXED, &pixels) == HD_TEXTURE_LOOKUP_FOUND &&
+              pixels.width == 64 && pixels.height == 8 && pixels.rgba && pixels.rgba[0] == 7,
+          "its pixels are ready at once and survive an empty decode budget");
+    hd_texture_pixels_release(&pixels);
+    check(hd_texture_pack_identity(pack) == before, "the pack keeps its identity, so save states still match");
+    std::vector<uint8_t> large(size_t(4096) * 4096 * 4);
+    check(hd_texture_pack_add_picture(pack, 2, 0, large.data(), 4096, 4096) == 0 &&
+              !hd_texture_pack_has_texture(pack, 2),
+          "over the limit nothing is added");
+    hd_texture_pack_destroy(pack);
+}
+
 void test_palette_match_and_invalidation(Fixture& fixture) {
     HdTexturePack* pack = open_pack(fixture.root);
     if (!pack) return;
@@ -794,6 +833,7 @@ int main() {
     test_indexed_palette_fallback();
     Fixture fixture;
     test_add_missing();
+    test_add_picture();
     test_scan_mapping(fixture);
     test_palette_match_and_invalidation(fixture);
     test_copies_carry_residency(fixture);

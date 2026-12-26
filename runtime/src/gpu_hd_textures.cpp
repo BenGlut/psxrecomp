@@ -721,6 +721,17 @@ extern "C" void gpu_hd_textures_restage(void) {
     for (const auto* list : {&session->learned, &session->learned_copies})
         for (const auto& r : list->all()) readmit(r);
 }
+extern "C" int gpu_hd_textures_add_picture(const uint16_t* words, int width_words, int height,
+                                          uint32_t palette_hash, const uint8_t* rgba,
+                                          uint32_t width, uint32_t picture_height) {
+    if (!session || !session->beetle || !session->replacements || !words ||
+        width_words < 1 || width_words > 1024 || height < 1 || height > 512) return 0;
+    /* The render thread looks textures up in the same pack. */
+    gl_renderer_render_thread_sync("add_hd_picture");
+    return hd_texture_pack_add_picture(session->beetle,
+        hd_texture_crc32_words_le(words, size_t(width_words) * size_t(height)),
+        palette_hash, rgba, width, picture_height) == 1 ? 1 : 0;
+}
 /* The selected pack in the shared hashed-name format. */
 static int acquire_hashed(const HdTextureDrawQuery& query, int semi, GpuHdTextureImage* image,
                           bool allow_gl_cache, std::unique_ptr<Lease>& lease) {
