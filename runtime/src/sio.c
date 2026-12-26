@@ -307,7 +307,8 @@ static void mtap_finish_42(void) {
                mtap_req_this[p] == MTAP_REQ_READ) {
         mtap_next_mode[p] = MTAP_NEXT_BULK;
     } else {
-        /* A truncated reply stays truncated until REQ is cleared. */
+        /* A truncated reply stays truncated until REQ is cleared or a read
+         * command is sent. */
         mtap_next_mode[p] = MTAP_NEXT_GARBAGE;
     }
 }
@@ -1976,11 +1977,14 @@ static void pad_process_byte(uint8_t tx_byte) {
             if (pad_response_idx == 1) {
                 mtap_req_this[selected_slot] = tx_byte == 0x01 ? MTAP_REQ_FULL : MTAP_REQ_NONE;
             } else if (pad_response_idx == 2 && tx_byte == 0x42 &&
-                       mtap_returned[selected_slot] == MTAP_NEXT_BULK &&
+                       mtap_returned[selected_slot] != MTAP_NEXT_SLOT_A &&
                        mtap_req_this[selected_slot] == MTAP_REQ_FULL) {
                 /* PSX-SPX, Multitap Method 1: a read command at the start of
                  * the slot block keeps full reports armed. Use slot A as
-                 * the effect of different commands in B-D is undocumented. */
+                 * the effect of different commands in B-D is undocumented.
+                 * A read sent during a truncated reply arms them again: libpad
+                 * sends 43h to slot A in a full exchange, then reads with REQ
+                 * always set (Crash Bash), and must get its pads back. */
                 mtap_req_this[selected_slot] = MTAP_REQ_READ;
             }
         }

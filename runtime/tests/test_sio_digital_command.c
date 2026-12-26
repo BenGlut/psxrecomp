@@ -191,6 +191,16 @@ static void test_repeated_tap_polls(void) {
     tap_poll(0, TRUNCATED, 1, 0, 0x78);
     tap_poll(0, TRUNCATED, 0, 0, 0x78);
     tap_poll(0, SLOT_A, 0, 0, 0x78);
+
+    /* libpad asks slot A for config mode (43h) inside a full exchange and
+     * never clears REQ: its next read is truncated, the one after is full. */
+    tap_poll(0, SLOT_A, 1, 0, 0x78);
+    tap_poll(0, FULL, 1, 0x43, 0x78);
+    tap_poll(0, TRUNCATED, 1, 0x43, 0x78);
+    tap_poll(0, TRUNCATED, 1, 0x42, 0x78);
+    tap_poll(0, FULL, 1, 0x42, 0x78);
+    tap_poll(0, FULL, 0, 0x42, 0x78);
+    tap_poll(0, SLOT_A, 0, 0, 0x78);
     sio_set_multitap(0);
 }
 
