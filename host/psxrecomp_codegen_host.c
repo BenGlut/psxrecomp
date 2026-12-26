@@ -1645,12 +1645,58 @@ static char g_wizard_discs[PSX_HOST_MAX_DISCS][1024];
 static int  g_wizard_disc_count;
 static RecompLauncherCDisc g_disc_roster[PSX_HOST_MAX_DISCS];
 static int  g_num_discs;
+/* This program boots only some discs of the set ([game] program_discs). */
+static int  g_program_subset;
 
 static int host_path_is_absolute(const char* p) {
     if (!p || !p[0]) return 0;
     if (p[0] == '/' || p[0] == '\\') return 1;
     return (p[1] == ':' && ((p[0] >= 'A' && p[0] <= 'Z') ||
                             (p[0] >= 'a' && p[0] <= 'z')));
+}
+
+/* [game] program_discs: bit N-1 for each 1-based set position this program
+ * boots. 0 when the key is absent, which means every disc. */
+static unsigned load_game_toml_program_discs(void) {
+    FILE* f;
+    char line[1600];
+    int in_game = 0, in_array = 0;
+    unsigned mask = 0;
+
+    if (!g_game_toml[0]) return 0;
+    f = fopen(g_game_toml, "rb");
+    if (!f) return 0;
+    while (fgets(line, sizeof(line), f)) {
+        const char* p = line;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (!in_array) {
+            if (*p == '[') {
+                in_game = (strncmp(p, "[game]", 6) == 0);
+                continue;
+            }
+            if (!in_game || strncmp(p, "program_discs", 13) != 0) continue;
+            p += 13;
+            while (*p == ' ' || *p == '\t') ++p;
+            if (*p != '=') continue;
+            ++p;
+            in_array = 1;
+        }
+        while (*p) {
+            if (*p == ']') { in_array = 0; break; }
+            if (*p == '#') break;               /* trailing comment */
+            if (*p >= '0' && *p <= '9') {
+                char* end;
+                long n = strtol(p, &end, 10);
+                if (n >= 1 && n <= PSX_HOST_MAX_DISCS) mask |= 1u << (n - 1);
+                p = end;
+            } else {
+                ++p;
+            }
+        }
+        if (!in_array) break;
+    }
+    fclose(f);
+    return mask;
 }
 
 /* Minimal reader for one known key rather than a TOML library: this host shells
@@ -1663,8 +1709,10 @@ static void load_game_toml_disc_roster(void) {
     FILE* f;
     char line[1600];
     int in_game = 0, in_array = 0, i;
+    unsigned own;
 
     g_num_discs = 0;
+    g_program_subset = 0;
     if (!g_game_toml[0]) return;
     f = fopen(g_game_toml, "rb");
     if (!f) return;
@@ -1708,6 +1756,23 @@ static void load_game_toml_disc_roster(void) {
         if (!in_array) break;
     }
     fclose(f);
+
+    /* A set can be several programs, each with discs of its own. The runtime
+     * lists only the discs its program boots; the wizard has to ask for the
+     * same ones, or an owner of one disc is told that all are required. */
+    own = load_game_toml_program_discs();
+    if (own) {
+        int kept = 0;
+        for (i = 0; i < g_num_discs; ++i) {
+            if (!(own & (1u << i))) continue;
+            if (kept != i)
+                memcpy(g_disc_paths[kept], g_disc_paths[i],
+                       sizeof(g_disc_paths[0]));
+            ++kept;
+        }
+        g_program_subset = kept < g_num_discs;
+        g_num_discs = kept;
+    }
 
     /* game.toml may hold repo-relative paths. The launcher existence-checks
      * what we publish, and its cwd is not necessarily the project root, so a
@@ -4627,6 +4692,9 @@ static void host_update_disc_set(RecompLauncherCPrepareProgressFn on_progress,
 
     if (g_wizard_disc_count < 2 || !g_python[0] || !g_cli_path[0] ||
         !g_game_toml[0])
+        return;
+    /* [game] discs names the whole set; these picks are only a part of it. */
+    if (g_program_subset)
         return;
 
     /* tools/ sits beside psxrecomp_cli.py, wherever the submodule lives. */
