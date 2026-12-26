@@ -584,7 +584,7 @@ EOF
   linux-*|macos-*)
     cat >>"${STAGE}/README-SETUP.txt" <<EOF
 Standalone:
-1. Install CMake, Ninja, Python 3, and a C/C++ compiler with your system
+1. Install CMake, Ninja, Python 3.11 or newer, and a C/C++ compiler with your system
    package manager.
 2. Make sure cmake, ninja, python3, and either clang/clang++ or gcc/g++ are
    available on PATH.

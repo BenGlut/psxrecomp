@@ -496,6 +496,19 @@ static int python_env_usable(const char* env) {
     return 1;
 }
 
+#if !defined(_WIN32)
+/* The tools read TOML with tomllib, which Python has since 3.11. macOS's own
+ * python3 is 3.9: it starts, then generate stops with "No module named
+ * 'tomllib'". */
+static int posix_python_new_enough(const char* python) {
+    char cmd[1600];
+    snprintf(cmd, sizeof(cmd),
+             "\"%s\" -c \"import sys; sys.exit(sys.version_info < (3, 11))\" "
+             ">/dev/null 2>&1", python);
+    return system(cmd) == 0;
+}
+#endif
+
 /* Prefer portable pack CPython (Retro / cmake-clang-v1), then system. */
 static int find_python(char* out, size_t cap) {
     const char* env = getenv("RETCOMM_PYTHON");
@@ -530,13 +543,17 @@ static int find_python(char* out, size_t cap) {
     }
     const char* candidates[] = {"python.exe", "python3.exe", "py.exe"};
 #else
-    const char* candidates[] = {"python3", "python"};
+    const char* candidates[] = {"python3", "python", "python3.14",
+                                "python3.13", "python3.12", "python3.11"};
 #endif
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
         if (!find_on_path(candidates[i], out, cap))
             continue;
 #if defined(_WIN32)
         if (python_path_is_store(out))
+            continue;
+#else
+        if (!posix_python_new_enough(out))
             continue;
 #endif
         return 1;
@@ -3951,9 +3968,7 @@ static int host_system_toolchain_ready(void) {
     if (!find_on_path("cmake", g_cmake, sizeof(g_cmake)) ||
         !posix_command_runs(g_cmake))
         return 0;
-    if (!(find_on_path("python3", python, sizeof(python)) ||
-          find_on_path("python", python, sizeof(python))) ||
-        !posix_command_runs(python))
+    if (!find_python(python, sizeof(python)) || !posix_python_new_enough(python))
         return 0;
     if (!find_on_path("ninja", tool, sizeof(tool)) || !posix_command_runs(tool))
         return 0;
@@ -4492,8 +4507,8 @@ static int host_ensure_toolchain_with_progress(
     if (host_system_toolchain_ready())
         return 1;
     snprintf(err_msg, err_cap,
-             "Native build tools are missing. Install CMake, Ninja, Python 3, "
-             "and C/C++ compilers with your package manager, then check tools again.");
+             "Native build tools are missing. Install CMake, Ninja, Python 3.11 "
+             "or newer, and C/C++ compilers with your package manager, then check tools again.");
     return 0;
 #endif
     migrate_legacy_psxrecomp_toolchain();
