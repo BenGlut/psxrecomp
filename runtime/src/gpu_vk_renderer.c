@@ -20,6 +20,7 @@
 
 #include "gpu.h"
 #include "gpu_render.h"
+#include "depth24_fb_transfer.h"
 #include "gpu_vk_renderer.h"
 #include "video_telemetry.h"
 #include "gpu_sw_renderer.h"
@@ -3892,25 +3893,11 @@ static void vkb_fill_rect(int x, int y, int w, int h, uint16_t color) {
  * still stage smaller texture A0s. On leave clear skipped FB union — never
  * restage packed RGB888 as 1555. */
 static int depth24_is_fb_transfer(int x, int y, int w, int h) {
-    if (!gpu_display_is_depth24() || w <= 0 || h <= 0) return 0;
+    if (!gpu_display_is_depth24()) return 0;
     GpuDisplayInfo di;
     gpu_get_display_info(&di);
-    int fb_w = (int)((di.width * 3u + 1u) / 2u);
-    int fb_h = (int)di.height;
-    if (fb_w < 8) fb_w = 8;
-    if (fb_h < 1) fb_h = 1;
-    /* See GL: 256×256 pages must not match the half-FB area heuristic. */
-    if (w <= 256 && h <= 256) return 0;
-    {
-        int dx = (int)(di.display_x & 1023u);
-        int dy = (int)(di.display_y & 511u);
-        int x0 = x & (VRAM_W - 1), y0 = y & (VRAM_H - 1);
-        if (x0 + w <= dx || x0 >= dx + fb_w || y0 + h <= dy || y0 >= dy + fb_h)
-            return 0;
-    }
-    if (h >= fb_h - 8 && h <= fb_h + 16 && w >= (fb_w * 3) / 4) return 1;
-    if ((int64_t)w * (int64_t)h >= ((int64_t)fb_w * fb_h) / 2) return 1;
-    return 0;
+    return depth24_transfer_is_movie(x, y, w, h, (int)(di.display_x & 1023u),
+                                     (int)(di.display_y & 511u), (int)di.width, (int)di.height);
 }
 
 static void depth24_mark_scanout_band(void) {

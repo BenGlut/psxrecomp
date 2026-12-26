@@ -2003,6 +2003,11 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME depth24_row_policy_test COMMAND depth24_row_policy_test)
 
+    # Textures sent before the end of 24-bit mode are not pictures of the movie.
+    add_executable(depth24_fb_transfer_test tests/test_depth24_fb_transfer.c)
+    target_include_directories(depth24_fb_transfer_test PRIVATE include)
+    add_test(NAME depth24_fb_transfer_test COMMAND depth24_fb_transfer_test)
+
     add_executable(ws_view_anchor_test tests/test_ws_view_anchor.c)
     add_executable(ws_view_anchor_gpu_test tests/test_ws_view_anchor_gpu.c
         src/psx_video_timing.c
