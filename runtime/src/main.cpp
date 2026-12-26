@@ -1694,6 +1694,7 @@ static int           g_present_thread_pref = 0;
 static int           g_frame_generation_pref = 0;
 static int           g_present_thread_slots = 3;
 static int           s_render_thread_tried = 0;
+static bool          g_mod_timed_pictures = false;  /* psx_mod_use_timed_pictures() */
 static int           g_video_vsync        = 1;
 static int           g_frame_interpolation = 0; /* retired legacy presentation */
 static int           g_frame_interpolation_fps = 0;
@@ -2009,6 +2010,7 @@ static int launcher_vsync_preference(void) {
 }
 
 static void reset_mod_owned_presentation(void) {
+    g_mod_timed_pictures = false;
     psx_mod_internal_resolution_reset();
 #ifdef PSX_SPEEDRUN
     speedrun_reset_display();
@@ -11391,6 +11393,42 @@ static void replay_record_sampled_input(void) {
 
 static bool s_capture_load_pending;
 
+extern "C" void psx_mod_use_timed_pictures(void) { g_mod_timed_pictures = true; }
+
+/* psx_mod_present_display_at (mod_plugins.h). */
+static int s_timed_picture_vblanks = 0;
+extern "C" int psx_mod_present_display_at(int32_t after_next_vblank_q16) {
+    GpuDisplayInfo di;
+    gpu_get_display_info(&di);
+    if (psx_capture_active()) {
+        /* A recording is not paced: every placed picture is saved in order. */
+        if (!g_gl_active || !g_gl_fbo_present || g_render_thread || di.disabled || di.depth24 ||
+            !di.width || !di.height || ws_native_wide_active()) return 0;
+        gl_renderer_present_vram((int)di.display_x, (int)di.display_y, (int)di.width, (int)di.height,
+                                 g_video_aa ? 1 : 0, 0);
+        psx_capture_store_shown();
+        s_timed_picture_vblanks = 2;
+        return 1;
+    }
+    if (!g_gl_active || !g_gl_fbo_present || !g_render_thread || !g_present_thread || !gl_renderer_present_thread_active() ||
+        di.disabled || di.depth24 || !di.width || !di.height || ws_native_wide_active() || s_presentation_fast_forward ||
+        psx_netplay_active() || psx_selfcheck_resim_active() || !present_should_wall_pace() ||
+        !(g_frame_period_ms > 0.0)) return 0;
+    const uint64_t counter = SDL_GetPerformanceCounter(), frequency = SDL_GetPerformanceFrequency();
+    const uint64_t next = s_frame_pacer.next_deadline;
+    if (!frequency || !next) return 0;
+    const double period_ns = g_frame_period_ms * 1e6;
+    const double wait_ns = (next > counter ? (double)(next - counter) : -(double)(counter - next)) * 1e9 / (double)frequency
+        + after_next_vblank_q16 / 65536.0 * period_ns;
+    if (wait_ns > 4.0 * period_ns) return 0;
+    const uint64_t now = rt_now_ns();
+    gl_renderer_set_present_moment(wait_ns > 0.0 ? now + (uint64_t)wait_ns : now);
+    gl_renderer_present_vram((int)di.display_x, (int)di.display_y, (int)di.width, (int)di.height,
+                             g_video_aa ? 1 : 0, 0);
+    s_timed_picture_vblanks = 2;
+    return 1;
+}
+
 static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     NetplayVblankEpilogue ep{};
     if (s_capture_load_pending) {
@@ -12367,6 +12405,11 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             shutter_open = gpu_ws_shutter_open();
         if (g_gl_active && g_gl_fbo_present && !di.depth24 &&
             (!local_viewport_crop || local_viewport_wide) && !game_view) {
+            if (!wide_present && s_timed_picture_vblanks > 0) {
+                --s_timed_picture_vblanks;   /* the title places its own pictures */
+                netplay_note_present();
+                return ep;
+            }
             if (!wide_present || psx_presentation_gpu_wide_display_rate_requested()) {
                 /* The guest deadline this frame was paced to: the render
                  * thread shows the native image on that schedule
@@ -24116,6 +24159,11 @@ session_reboot:
         g_present_thread = (*e && *e != '0') ? 1 : 0;
     if (const char* e = std::getenv("PSX_PRESENT_THREAD_SLOTS"))
         g_present_thread_slots = std::atoi(e) > 0 ? std::atoi(e) : 3;
+    if (g_mod_timed_pictures && !psx_capture_requested()) {
+        if (!std::getenv("PSX_RENDER_THREAD")) g_render_thread = 1;
+        if (!std::getenv("PSX_PRESENT_THREAD")) g_present_thread = 1;
+        if (!std::getenv("PSX_PRESENT_THREAD_SLOTS") && g_present_thread_slots < 4) g_present_thread_slots = 4;
+    }
     if (const char* e = std::getenv("PSX_FRAME_GEN"))
         g_frame_generation = 0; /* retired legacy presentation */
     /* PSX_FRAME_GEN_METHOD=redraw|reprojection overrides [video]

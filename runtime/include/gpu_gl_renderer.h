@@ -684,6 +684,9 @@ int  gl_renderer_present_thread_json(char *out, size_t cap);
 /* Render thread + present thread: the pacer deadline of the frame whose
  * present is recorded next; the native image is shown on that schedule. */
 void gl_renderer_set_present_deadline(uint64_t deadline_ns);
+/* The next recorded present is shown at this moment (0: as usual), neither held
+ * by the native hold nor dropped as stale. */
+void gl_renderer_set_present_moment(uint64_t moment_ns);
 /* The last native image's swap phase within the display refresh and the
  * refresh period (ns), with a sequence number; 0 when unknown. */
 int gl_renderer_native_present_phase(uint64_t *phase_ns, uint64_t *period_ns, uint64_t *seq);

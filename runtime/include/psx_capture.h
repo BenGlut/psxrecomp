@@ -38,6 +38,9 @@ int psx_capture_failed(void);
  * swap; psx_capture_store_frame() receives top-down RGB (w*h*3 bytes). */
 int  psx_capture_wants_readback(void);
 void psx_capture_store_frame(const uint8_t *rgb_top_down, int w, int h);
+/* The title has placed this picture itself (psx_mod_present_display_at): write
+ * the composed frame as shown_<VBlank * 10 + n>, n from 0 in one VBlank. */
+void psx_capture_store_shown(void);
 
 /* Called once at the start of every guest vblank handler. Writes the frame
  * presented by the previous handler (when inside the range) and decides

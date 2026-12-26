@@ -567,6 +567,10 @@ static GeometryTiming s_geometry_replay_timing;
  * the display (gl_present_swap). */
 static uint64_t s_present_deadline_record, s_present_deadline_replay, s_native_shown_ns;
 static _Atomic uint32_t s_native_hold_us;
+static uint64_t s_present_moment_record, s_present_moment_replay;
+void gl_renderer_set_present_moment(uint64_t moment_ns) {
+    s_present_moment_record = moment_ns;
+}
 void gl_renderer_set_present_deadline(uint64_t deadline_ns) {
     s_present_deadline_record = deadline_ns;
 }
@@ -10291,7 +10295,10 @@ static uint64_t native_present_at(uint64_t deadline, uint64_t now) {
 
 static void gl_present_swap(void) {
     uint64_t at = 0;
-    if (s_pt_on && s_present_deadline_replay) {
+    if (s_present_moment_replay) {
+        at = s_pt_on && s_present_moment_replay > rt_now_ns() ? s_present_moment_replay : 0;
+        s_present_moment_replay = 0;      /* one image per present */
+    } else if (s_pt_on && s_present_deadline_replay) {
         const uint64_t now = rt_now_ns();
         at = native_present_at(s_present_deadline_replay, now);
         s_native_shown_ns = at ? at : now;
@@ -11992,7 +11999,7 @@ static int rth_record_mode(void) {
 typedef struct RthOvHdr {
     uint64_t latency_frame,guest_cycle;
     GeometryTiming geometry_timing;
-    uint64_t present_deadline, record_ns;
+    uint64_t present_deadline, present_moment, record_ns;
     int32_t needs_present, has, w[OVERLAY_COUNT], h[OVERLAY_COUNT];
     float   slide;
     int32_t args[8], nargs;
@@ -12010,6 +12017,8 @@ static int rth_record_present(uint16_t op, int n, const int32_t *v) {
     hd.present_deadline = s_present_deadline_record;
     hd.record_ns = s_present_deadline_record ? rt_now_ns() : 0;
     s_present_deadline_record = 0;
+    hd.present_moment = s_present_moment_record;
+    s_present_moment_record = 0;
     hd.needs_present = host_osd_needs_present();
     for (int i = 0; i < OVERLAY_COUNT; i++) {
         if (ov_image(i, &px[i], &w[i], &h[i]) && px[i] && w[i] > 0 && h[i] > 0) {
@@ -12042,7 +12051,9 @@ static int rth_record_present(uint16_t op, int n, const int32_t *v) {
 static void rth_present_payload(uint16_t op, const uint8_t *p);
 static void rth_replay_present(const RtCmd *c, const uint8_t *p) {
     static int skipped_last = 0;
-    const int stale = rt_frames_ahead() >= 2 && !skipped_last;
+    RthOvHdr hd;
+    memcpy(&hd, p, sizeof hd);
+    const int stale = !hd.present_moment && rt_frames_ahead() >= 2 && !skipped_last;
     /* Frame generation schedules (or drops) presents itself. */
     if (stale) {
         /* Two later frames are already recorded, so the emulation thread is
@@ -12083,6 +12094,7 @@ static void rth_present_payload(uint16_t op, const uint8_t *p) {
     s_presentation_present_cycle=hd.guest_cycle;
     s_geometry_replay_timing = hd.geometry_timing;
     s_present_deadline_replay = hd.present_deadline;
+    s_present_moment_replay = hd.present_moment;
     s_present_record_replay = hd.record_ns;
     s_present_start_replay = rt_now_ns();
     s_native_shown_ns = 0;
@@ -12095,6 +12107,7 @@ static void rth_present_payload(uint16_t op, const uint8_t *p) {
     s_presentation_present_cycle=prior_cycle;
     s_geometry_replay_timing = (GeometryTiming){0};
     s_present_deadline_replay = 0;
+    s_present_moment_replay = 0;
     latency_ring_replay_frame(UINT64_MAX);
     s_rth_ov.valid = 0;
 }

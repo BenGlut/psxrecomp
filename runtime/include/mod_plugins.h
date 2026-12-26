@@ -793,6 +793,24 @@ int psx_mod_set_internal_resolution(uint32_t target_lines);
  * machine realtime speed and is for experimental game-owned frame-rate mods.
  */
 int psx_mod_set_native_vblank_rate(uint32_t frames_per_second);
+/* Show the picture now selected for display at a chosen moment instead of at
+ * the guest VBlank: a title that draws several pictures between two of its own
+ * steps can place them on the refresh of the host's screen. The guest clock,
+ * its VBlanks and its sound are untouched. after_next_vblank_q16 counts in guest
+ * VBlanks (65536 = one) from the next guest VBlank's place on the host clock; it
+ * may be negative. A moment already past means at once. While a title calls
+ * this, the ordinary picture of each VBlank is not shown; two VBlanks after the
+ * last call it is shown again. Host-only. Returns 0, changing nothing, unless
+ * OpenGL runs with the render and present threads, at normal speed, on a 15-bit
+ * 4:3 display: the title then keeps its ordinary pictures. */
+int psx_mod_present_display_at(int32_t after_next_vblank_q16);
+/* From a plugin's activation: this session starts the render and present
+ * threads that psx_mod_present_display_at() needs, whatever the player's
+ * settings say. The settings are not changed; PSX_RENDER_THREAD and
+ * PSX_PRESENT_THREAD still win for one run, and a recording stays on one
+ * thread. The threads start once per program: when a later session asks for
+ * them, they start at the next launch. */
+void psx_mod_use_timed_pictures(void);
 
 /* Retired temporal-blend APIs. All return 0 without modifying renderer,
  * VSync, guest pacing or presentation state. Old packages must remove their

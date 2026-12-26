@@ -283,7 +283,7 @@ void psx_capture_store_frame(const uint8_t *rgb, int w, int h)
     s_have_frame = 1;
 }
 
-static void write_frame(uint64_t f)
+static void write_picture(const char *name, uint64_t f)
 {
     char path[1100];
     FILE *fp;
@@ -300,7 +300,7 @@ static void write_frame(uint64_t f)
             return;
         }
     }
-    snprintf(path, sizeof path, "%s/frame_%06llu.%s", s_out_dir, (unsigned long long)f, s_ppm ? "ppm" : "png");
+    snprintf(path, sizeof path, "%s/%s_%06llu.%s", s_out_dir, name, (unsigned long long)f, s_ppm ? "ppm" : "png");
     fp = fopen(path, "wb");
     int ok = 0;
     if (fp) {
@@ -320,6 +320,19 @@ static void write_frame(uint64_t f)
         s_failed = 1;
     }
     free(black);
+}
+
+static void write_frame(uint64_t f) { write_picture("frame", f); }
+
+void psx_capture_store_shown(void)
+{
+    static uint64_t vblank, nth;
+    if (s_active && !s_failed && s_out_dir[0] && s_have_frame && s_cur >= s_from && s_cur <= s_to)
+    {
+        nth = vblank == s_cur ? nth + 1 : 0;
+        vblank = s_cur;
+        if (nth < 10) write_picture("shown", s_cur * 10u + nth);
+    }
 }
 
 int psx_capture_vblank(void)
