@@ -6,6 +6,7 @@ static constexpr SbiRequirement kSbiRequirements[] = {
 // Warning-only serials; no pressing or companion hash qualification.
 static constexpr const char* kKnownLibcryptSerials[] = {
     "SCES-02105",
+    "SCES-02834",
     "SLES-01301",
     "SLES-02328",
     "SLES-02529",
