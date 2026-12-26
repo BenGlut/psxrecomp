@@ -31,6 +31,8 @@ and select OpenGL to see the example title textures.
    A Beetle pack (`<hash>-<hash>.png` names, `Hashes.ini` and a
    `<name>-texture-replacements` folder) also works copied as it is, beside
    `replacements` or inside it.
+   With numeric names, `<hash>-0.png` also replaces a 16-bit picture the game sends
+   straight to the screen, in one upload, without drawing it (a legal notice, a title).
 4. Leave **Load replacements** enabled and **Dump textures** disabled.
 5. Select **OpenGL** in Settings, then click **Play**.
 

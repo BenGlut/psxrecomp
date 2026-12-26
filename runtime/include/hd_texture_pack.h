@@ -198,6 +198,23 @@ int hd_texture_pack_match(HdTexturePack* pack,
                           const HdTextureDrawQuery* query,
                           HdTextureMatch* out_match);
 
+/* The picture of an area of VRAM that a game shows without drawing it: matches
+ * when one upload still holds every word of the area and the pack replaces that
+ * upload as a 16bpp texture (palette hash 0). source_word_x/source_y tell where
+ * the area starts inside the upload. The area must not wrap. */
+int hd_texture_pack_match_area(const HdTexturePack* pack,
+                               uint16_t x,
+                               uint16_t y,
+                               uint16_t width_words,
+                               uint16_t height,
+                               HdTextureMatch* out_match);
+/* The places (x, y, width, height) that still hold a whole copy of that upload,
+ * itself included: a game sends such a picture to each of its display buffers. */
+int hd_texture_pack_copies(const HdTexturePack* pack,
+                           uint64_t upload_serial,
+                           int rects[][4],
+                           int capacity);
+
 /* Live GP0 draw adapter: derives page_x/page_y/depth from the PS1 texpage word
  * and applies the same deterministic residency/CLUT/UV match above. This keeps
  * the renderer's texpage interpretation in the focused unit-test surface. */

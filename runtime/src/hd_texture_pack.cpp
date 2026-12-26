@@ -725,6 +725,7 @@ struct HdTexturePack {
     std::unordered_map<uint64_t, EntryRecord> entries;
     std::unordered_set<uint32_t> texture_hashes; /* any palette */
     uint32_t identity = 0;                       /* hd_texture_pack_identity */
+    bool direct_pictures = false;                /* some entry has palette 0 (16bpp) */
     size_t replacement_file_count = 0;
     size_t ambiguous_key_count = 0;
     size_t logical_mapping_count = 0;
@@ -766,6 +767,8 @@ void update_identity(HdTexturePack* pack) {
     for (const uint64_t key : keys)
         for (int i = 0; i < 8; ++i) { h ^= uint8_t(key >> (8 * i)); h *= 16777619u; }
     pack->identity = h ? h : 1u;
+    pack->direct_pictures = false;
+    for (const uint64_t key : keys) pack->direct_pictures |= uint32_t(key) == 0;
 }
 
 unsigned upload_index_cell(unsigned tx, unsigned ty) {
@@ -1107,6 +1110,7 @@ int hd_texture_pack_add_picture(HdTexturePack* pack, uint32_t texture_hash,
         item.last_used = ++pack->decode.tick;
         pack->decode.items[key] = std::move(item);
         pack->added_bytes += kept;
+        pack->direct_pictures |= palette_hash == 0;
         return 1;
     } catch (...) {
         if (listed) pack->entries.erase(key);
@@ -1632,6 +1636,66 @@ int hd_texture_pack_match(HdTexturePack* pack,
     return HD_TEXTURE_LOOKUP_FOUND;
 }
 
+int hd_texture_pack_match_area(const HdTexturePack* pack,
+                               uint16_t x,
+                               uint16_t y,
+                               uint16_t width_words,
+                               uint16_t height,
+                               HdTextureMatch* out_match) {
+    if (out_match) std::memset(out_match, 0, sizeof(*out_match));
+    if (!pack || width_words == 0 || height == 0 ||
+        unsigned{x} + width_words > kVramWidth || unsigned{y} + height > kVramHeight)
+        return HD_TEXTURE_LOOKUP_ERROR;
+    /* Asked at every presented frame: a pack without 16bpp pictures stops here. */
+    if (!pack->direct_pictures) return HD_TEXTURE_LOOKUP_NONE;
+    /* The upload must hold the area's first word: one index cell names it. */
+    for (const uint64_t serial : pack->upload_index[upload_index_cell(
+             x / kUploadIndexTileSize, y / kUploadIndexTileSize)]) {
+        const auto indexed = pack->upload_by_serial.find(serial);
+        if (indexed == pack->upload_by_serial.end()) continue;
+        const Upload& upload = *indexed->second;
+        const Fragment* first = nullptr;
+        for (const Fragment& fragment : upload.fragments)
+            if (contains_point(fragment.rect, x, y)) { first = &fragment; break; }
+        if (!first) continue;
+        const auto record = pack->entries.find(make_key(upload.hash, 0));
+        if (record == pack->entries.end() ||
+            !covered_by_upload(upload, {Rect{x, y, width_words, height}})) return HD_TEXTURE_LOOKUP_NONE;
+        if (record->second.ambiguous) return HD_TEXTURE_LOOKUP_AMBIGUOUS;
+        if (!out_match) return HD_TEXTURE_LOOKUP_FOUND;
+        fill_entry(record->second, &out_match->entry);
+        out_match->upload_serial = upload.serial;
+        out_match->upload_width_words = upload.width;
+        out_match->upload_height = upload.height;
+        out_match->source_word_x = static_cast<uint16_t>(first->source_x + x - first->rect.x);
+        out_match->source_y = static_cast<uint16_t>(first->source_y + y - first->rect.y);
+        return HD_TEXTURE_LOOKUP_FOUND;
+    }
+    return HD_TEXTURE_LOOKUP_NONE;
+}
+
+int hd_texture_pack_copies(const HdTexturePack* pack,
+                           uint64_t upload_serial,
+                           int rects[][4],
+                           int capacity) {
+    if (!pack || !rects) return 0;
+    const auto indexed = pack->upload_by_serial.find(upload_serial);
+    if (indexed == pack->upload_by_serial.end()) return 0;
+    const Upload& shown = *indexed->second;
+    int count = 0;
+    for (const Upload& upload : pack->uploads) {
+        if (count >= capacity) break;
+        if (upload.hash != shown.hash || upload.width != shown.width ||
+            upload.height != shown.height || upload.fragments.size() != 1) continue;
+        const Rect& rect = upload.fragments[0].rect;
+        if (rect.width != upload.width || rect.height != upload.height) continue;
+        rects[count][0] = int(rect.x); rects[count][1] = int(rect.y);
+        rects[count][2] = int(rect.width); rects[count][3] = int(rect.height);
+        ++count;
+    }
+    return count;
+}
+
 int hd_texture_pack_match_draw(HdTexturePack* pack,
                                uint16_t texpage,
                                uint16_t clut_x,
@@ -1704,6 +1768,10 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
                     work_items.emplace_back(entry.first, entry.second.replacement_path);
             }
         }
+        /* 16bpp pictures first: one sent straight to the screen shows from its
+         * first frame, with nothing before it that could ask for the decode. */
+        std::stable_partition(work_items.begin(), work_items.end(),
+            [](const auto& item) { return static_cast<uint32_t>(item.first) == 0; });
         std::vector<std::shared_ptr<DecodedImage>> images(work_items.size());
         std::vector<unsigned char> status(work_items.size(), tp::kPending);
         tp::Budget budget(max_bytes - r.bytes);

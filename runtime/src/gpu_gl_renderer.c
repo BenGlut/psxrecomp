@@ -203,6 +203,7 @@ static inline void glcap_forget(void) { s_glcap_blend = s_glcap_stencil = -1; }
 #define PSXGL_RED_INTEGER           0x8D94
 #define PSXGL_FUNC_ADD              0x8006
 #define PSXGL_FUNC_REVERSE_SUBTRACT 0x800B
+#define PSXGL_CONSTANT_COLOR        0x8001
 #define PSXGL_CONSTANT_ALPHA        0x8003
 #define PSXGL_UNPACK_ROW_LENGTH     0x0CF2
 #define PSXGL_PACK_ROW_LENGTH       0x0D02
@@ -10880,6 +10881,81 @@ static void speedrun_present(int flip, int ww, int wh) {
 }
 #endif
 
+/* A picture the game sent straight to the screen (a legal notice, a title) is
+ * never drawn, so no draw can replace it. When the display still is one upload
+ * that the pack replaces, its HD picture goes into the high-resolution surface
+ * over it, before the present reads that surface: what the game draws on top
+ * later (a fade, a text) keeps it, and every present path and capture sees it.
+ * The raw mirror and guest VRAM keep the native upload (native CPU authority). */
+static void hd_picture_quad(GLuint fbo, int scale, int x, int y, int w, int h) {
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, fbo);
+    glViewport(x * scale, y * scale, w * scale, h * scale);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+static void hd_picture_at(const GpuHdTextureImage *hd, int u, int v, const int at[4]) {
+    const int x = at[0], y = at[1], w = at[2], h = at[3];
+    const float sw = (float)hd->source_width, sh = (float)hd->source_height;
+    p_glUniform4f(s_present_uUvRect, (float)u / sw, (float)(v + h) / sh,   /* PRESENT_VS flips v; row 0 is the top here */
+                  (float)(u + w) / sw, (float)v / sh);
+    hd_picture_quad(s_hr_fbo, s_hr_scale, x, y, w, h);
+    for (int t = 0; s_hiw && t < s_hiw_n; t++) {
+        const HiwTile *T = &s_hiw_t[t];
+        if (x < T->x1 && x + w > T->x0) hd_picture_quad(T->fbo, s_out_scale, x - T->x0, y, w, h);
+    }
+}
+static void hd_show_display_picture(int x, int y, int w, int h) {
+    static uint64_t shown[2][2];   /* one for each display buffer: upload, pack generation */
+    if (!s_hd_native_authority) return;
+    GpuHdTextureImage hd = {0};
+    uint64_t serial = 0;
+    if (!gpu_hd_textures_acquire_display(x, y, w, h, &hd, &serial)) return;
+    const GLuint tex = hd_gl_texture(&hd);
+    if (tex) {
+        const int area[4] = {x, y, w, h};
+        int copies[4][4];
+        /* The other display buffer too: a fade may be drawn on it before it is shown. */
+        const int n = gpu_hd_textures_display_copies(serial, copies, 4);
+        if (s_hiw) {
+            hiw_ensure(x, x + w);
+            for (int i = 0; i < n; i++) hiw_ensure(copies[i][0], copies[i][0] + copies[i][2]);
+        }
+        hiw_flush_queue();
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);   /* alpha and stencil hold the mask bit */
+        /* A replacement's white is 255, an upload's is 248 (k*8). */
+        glEnable(GL_BLEND);
+        p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
+        p_glBlendColor(248.f / 255.f, 248.f / 255.f, 248.f / 255.f, 1.f);
+        p_glBlendFuncSeparate(PSXGL_CONSTANT_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
+        p_glUseProgram(s_present_prog);
+        p_glUniform1i(s_present_uTex, 0);
+        p_glActiveTexture(PSXGL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        present_set_gamma(s_present_uGamma, 0);
+        present_set_sharp(0, 0, 0, 0, 0);
+        PRESENT_SCANLINE(0.0f, 0, 0);
+        p_glBindVertexArray(s_present_vao);
+        hd_picture_at(&hd, hd.origin_u, hd.origin_v, area);
+        for (int i = 0; i < n; i++) hd_picture_at(&hd, 0, 0, copies[i]);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        hr_end();
+        int known = 0;
+        for (int i = 0; i < 2; i++) known |= shown[i][0] == serial && shown[i][1] == hd.generation;
+        if (!known) {
+            shown[1][0] = shown[0][0]; shown[1][1] = shown[0][1];
+            shown[0][0] = serial; shown[0][1] = hd.generation;
+            present_dirty_rect(x, y, x + w - 1, y + h - 1, 1);
+            for (int i = 0; i < n; i++)
+                present_dirty_rect(copies[i][0], copies[i][1], copies[i][0] + copies[i][2] - 1,
+                                   copies[i][1] + copies[i][3] - 1, 1);
+            gpu_hd_textures_note_displayed();
+        }
+    }
+    gpu_hd_textures_release_image(&hd);
+}
+
 static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
                               int force_4_3) {
     /* The crop a pass applies (transaction_begin), taken on the emulation
@@ -10898,6 +10974,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     flush_flat_batch();
     flush_tex_batch();
     flush_cpu_upload();
+    hd_show_display_picture(disp_x, disp_y, w, h);
     PSTAGE(1);
     if (stereo_present(w, h)) return;
     int geometry_crop[4]={0},geometry_scale=1;GLuint geometry_fbo=0,geometry_tex=0;
@@ -11119,6 +11196,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
     flush_tex_batch();
     flush_cpu_upload();
     hiw_flush_queue();   /* windowed: queued wide mirrors */
+    hd_show_display_picture(disp_x, disp_y, g_wide_w - 2 * g_wide_off, disp_h);
     /* Native-wide takes this entry before present_vram_impl. A fresh local
      * pair owns both already-rendered wide panes; presenting the canonical
      * sidecar here would duplicate one flat view and discard that pair. */

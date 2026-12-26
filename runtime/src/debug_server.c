@@ -11324,6 +11324,7 @@ static void handle_hd_textures(int id, const char *json)
              "\"applied_draws\":%llu,\"dumped_textures\":%llu,"
              "\"pending_dump_sources\":%llu,"
              "\"composition_hits\":%llu,\"composition_builds\":%llu,\"composition_pixels\":%llu,"
+             "\"displayed_pictures\":%llu,"
              "\"gl_uploads\":%llu,\"gl_evictions\":%llu,"
              "\"decoded_images\":%llu,\"decode_evictions\":%llu,\"decoded_bytes\":%llu,"
              "\"diagnostic\":\"%s\"}",
@@ -11339,6 +11340,7 @@ static void handle_hd_textures(int id, const char *json)
              (unsigned long long)info.pending_dump_sources,
              (unsigned long long)info.composition_hits, (unsigned long long)info.composition_builds,
              (unsigned long long)info.composition_pixels,
+             (unsigned long long)info.displayed_pictures,
              (unsigned long long)info.gl_uploads, (unsigned long long)info.gl_evictions,
              (unsigned long long)info.decoded_images, (unsigned long long)info.decode_evictions,
              (unsigned long long)info.decoded_bytes, diagnostic_json);

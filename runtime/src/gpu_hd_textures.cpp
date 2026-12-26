@@ -789,6 +789,22 @@ static int acquire_hashed(const HdTextureDrawQuery& query, int semi, GpuHdTextur
     } catch (const std::exception&) { return 0; }
     return 1;
 }
+/* The pixels of a matched Beetle replacement, or its GL copy. 0: not decoded yet. */
+static int lease_beetle(const HdTextureMatch& match, GpuHdTextureImage* image,
+                        bool allow_gl_cache, std::unique_ptr<Lease>& lease) {
+    image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
+    if (allow_gl_cache && gl_renderer_hd_texture_cached(image->cache_key, generation,
+            &image->width, &image->height)) {
+        image->stride = image->width * 4u;
+        return 1;
+    }
+    hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
+    if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
+            match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+    image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
+    image->height = lease->beetle.height; image->stride = lease->beetle.stride;
+    return 1;
+}
 /* The Beetle format: the selected pack, the fallback pack, or both merged. */
 static int acquire_beetle(const HdTextureDrawQuery& query, GpuHdTextureImage* image,
                           bool allow_gl_cache, std::unique_ptr<Lease>& lease) {
@@ -797,17 +813,7 @@ static int acquire_beetle(const HdTextureDrawQuery& query, GpuHdTextureImage* im
     lease.reset(new (std::nothrow) Lease);
     if (!lease) return 0;
     ++session->diag.matched_draws;
-    image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
-    if (allow_gl_cache && gl_renderer_hd_texture_cached(image->cache_key, generation,
-            &image->width, &image->height)) {
-        image->stride = image->width * 4u;
-    } else {
-        hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
-        if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
-                match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
-        image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
-        image->height = lease->beetle.height; image->stride = lease->beetle.stride;
-    }
+    if (!lease_beetle(match, image, allow_gl_cache, lease)) return 0;
     const unsigned pixels_per_word = 4u >> query.depth;
     image->source_width = match.upload_width_words * pixels_per_word;
     image->source_height = match.upload_height;
@@ -846,6 +852,28 @@ extern "C" int gpu_hd_textures_acquire_gl_draw(uint16_t tp, uint16_t cx, uint16_
     const int limits[4], uint32_t window, int semi, GpuHdTextureImage* image) {
     return acquire_draw(tp, cx, cy, limits, window, semi, image, true);
 }
+extern "C" int gpu_hd_textures_acquire_display(int x, int y, int width, int height,
+                                               GpuHdTextureImage* image, uint64_t* serial) {
+    if (!image) return 0;
+    *image = {};
+    if (!session || !session->beetle || !session->replacements || session->native_preview ||
+        x < 0 || y < 0 || width < 1 || height < 1 || x + width > 1024 || y + height > 512) return 0;
+    HdTextureMatch match{};
+    if (hd_texture_pack_match_area(session->beetle, uint16_t(x), uint16_t(y), uint16_t(width),
+                                   uint16_t(height), &match) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+    std::unique_ptr<Lease> lease(new (std::nothrow) Lease);
+    if (!lease || !lease_beetle(match, image, true, lease)) { *image = {}; return 0; }
+    image->source_width = match.upload_width_words; image->source_height = match.upload_height;
+    image->origin_u = match.source_word_x; image->origin_v = match.source_y;
+    image->alpha_mode = 1;
+    image->generation = generation; image->lease = lease.release();
+    if (serial) *serial = match.upload_serial;
+    return 1;
+}
+extern "C" int gpu_hd_textures_display_copies(uint64_t serial, int rects[][4], int capacity) {
+    return session && session->beetle ? hd_texture_pack_copies(session->beetle, serial, rects, capacity) : 0;
+}
+extern "C" void gpu_hd_textures_note_displayed(void) { if (session) ++session->diag.displayed_pictures; }
 extern "C" void gpu_hd_textures_release_image(GpuHdTextureImage* image) {
     if (!image) return;
     delete static_cast<Lease*>(image->lease); *image = {};

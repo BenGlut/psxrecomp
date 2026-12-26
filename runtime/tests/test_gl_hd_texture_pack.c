@@ -336,14 +336,15 @@ static void wait_ready(int st) {
     }
     check(ready,"async replacement decode completed");
 }
-static void capture(void) {
+static void capture_at(int y) {
     uint32_t argb[64*64];
-    check(gl_renderer_capture_display_hires(argb,64*4,0,0,16,16)==64*64,"high-resolution capture");
+    check(gl_renderer_capture_display_hires(argb,64*4,0,y,16,16)==64*64,"high-resolution capture");
     for(int i=0;i<64*64;++i) {
         pixels[i*4]=(uint8_t)(argb[i]>>16); pixels[i*4+1]=(uint8_t)(argb[i]>>8);
         pixels[i*4+2]=(uint8_t)argb[i]; pixels[i*4+3]=(uint8_t)(argb[i]>>24);
     }
 }
+static void capture(void) { capture_at(0); }
 static const uint8_t* sample(int x,int y) { return pixels+(y*64+x)*4; }
 
 static void replacement_pass_scene(void) {
@@ -660,6 +661,57 @@ static void replacement_brightness_scene(const char* root) {
     gr_draw_textured_rect(10,2,8,4,16,0,0,300,8u);capture();
     check(sample(56,12)[0]>200 && !memcmp(sample(24,12),sample(56,12),3),
           "a replacement is as bright as the native texture of the same colour");
+}
+
+/* A picture sent straight to the screen and never drawn. Left half white, right
+ * half dark; the HD picture has a red line that the native one cannot have. */
+static void displayed_picture_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/displayed",root);
+    static uint16_t words[16*16],before[1024*512];static uint8_t rgba[64*64*4];
+    for(int y=0;y<16;++y) for(int x=0;x<16;++x) words[y*16+x]=x<8?0x7fff:0x0421*(1+(y&1));
+    for(int y=0;y<64;++y) for(int x=0;x<64;++x) {
+        uint8_t* p=rgba+(y*64+x)*4; p[0]=p[1]=p[2]=x<32?255:0; p[3]=255;
+        if(y==5) { p[0]=255; p[1]=p[2]=0; }
+    }
+    snprintf(path,sizeof path,"%s/replacements/%x-0.png",dir,hd_texture_crc32_words_le(words,16*16));
+    FILE* f=fopen(path,"wb");check(f!=NULL,"displayed picture fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,64),"displayed picture fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"displayed picture session opens");
+    state();gr_vram_transfer_in(0,0,16,16,words);gr_vram_transfer_in(0,256,16,16,words);
+    capture();check(sample(8,5)[1]>200,"the upload alone is native");
+    uint8_t native_white=sample(8,40)[0];
+    memcpy(before,vram,sizeof before);
+    GpuHdTextureDiag diag;
+    for(int n=0;n<2000;++n) {
+        gl_renderer_present_vram(0,0,16,16,0,0);
+        gpu_hd_textures_get_diag(&diag);if(diag.displayed_pictures)break;SDL_Delay(1);
+    }
+    check(diag.displayed_pictures==1,"the picture on display is replaced");
+    capture();
+    check(sample(8,5)[0]>200 && sample(8,5)[1]<20,"its HD detail is on screen, the right way up");
+    check(sample(8,58)[1]>200 && sample(60,40)[0]<8,"and nowhere else");
+    check(sample(8,40)[0]==native_white,"white is as bright as the native upload's");
+    gl_renderer_present_vram(0,0,16,16,0,0);gl_renderer_present_vram(0,256,16,16,0,0);
+    gl_renderer_present_vram(0,0,16,16,0,0);gpu_hd_textures_get_diag(&diag);
+    check(diag.displayed_pictures==2,"each display buffer counts once");
+    gl_renderer_sync_cpu();
+    check(!memcmp(before,vram,sizeof before),"guest VRAM keeps the native picture");
+    /* A fade: half black over the screen. The HD line stays under it. */
+    gr_set_semi_transparency(1,0);gr_fill_rect(500,500,4,4,0);
+    gr_draw_flat_rect(0,0,16,16,0);gr_set_semi_transparency(0,0);
+    gl_renderer_present_vram(0,0,16,16,0,0);capture();
+    check(sample(8,5)[0]>90 && sample(8,5)[0]<160 && sample(8,5)[1]<20,"a fade darkens the HD picture");
+    gpu_hd_textures_get_diag(&diag);check(diag.displayed_pictures==2,"a faded display is not that picture any more");
+    /* The fade starts on the buffer that was never shown: no jump back to native. */
+    gr_vram_transfer_in(0,0,16,16,words);gr_vram_transfer_in(0,256,16,16,words);
+    gl_renderer_present_vram(0,0,16,16,0,0);
+    gr_set_semi_transparency(1,0);gr_draw_flat_rect(0,256,16,16,0);gr_set_semi_transparency(0,0);
+    gl_renderer_present_vram(0,256,16,16,0,0);capture_at(256);
+    check(sample(8,5)[0]>90 && sample(8,5)[0]<160 && sample(8,5)[1]<20,"the hidden buffer had the HD picture before its fade");
+    gr_vram_transfer_in(0,0,16,16,words);gr_fill_rect(4,4,2,2,0);
+    gl_renderer_present_vram(0,0,16,16,0,0);capture();
+    check(sample(40,5)[0]<100,"a display with something drawn on it stays native");
 }
 
 /* A see-through box whose artwork fills a native hole (a smoother corner) is
@@ -1473,6 +1525,7 @@ int main(int argc,char** argv) {
     long_lived_restore_scene(argv[1]);
     side_by_side_scene(argv[1]);
     hole_blend_scene(argv[1]);
+    displayed_picture_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();

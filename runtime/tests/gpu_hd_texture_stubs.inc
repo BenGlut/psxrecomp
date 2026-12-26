@@ -19,6 +19,12 @@ int gpu_hd_textures_acquire_gl_draw(uint16_t tp, uint16_t cx, uint16_t cy,
     const int limits[4], uint32_t window, int semi, GpuHdTextureImage* image) {
     return gpu_hd_textures_acquire_draw(tp, cx, cy, limits, window, semi, image);
 }
+int gpu_hd_textures_acquire_display(int x, int y, int width, int height,
+                                    GpuHdTextureImage* image, uint64_t* serial) {
+    (void)x; (void)y; (void)width; (void)height; (void)serial;
+    memset(image, 0, sizeof(*image)); return 0;
+}
+void gpu_hd_textures_note_displayed(void) {}
 void gpu_hd_textures_reset_tracking(void) {}
 void gpu_hd_textures_restage(void) {}
 void gpu_hd_textures_bind_vram(const uint16_t* vram) { (void)vram; }

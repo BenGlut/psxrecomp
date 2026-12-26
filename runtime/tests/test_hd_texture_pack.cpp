@@ -230,6 +230,54 @@ void test_indexed_palette_fallback() {
     hd_texture_pack_destroy(pack);
 }
 
+/* A picture sent straight to the screen: its area matches as long as the whole
+ * area still is one upload with a 16bpp replacement. */
+void test_displayed_area() {
+    Fixture f; HdTextureMatch match{};
+    std::ostringstream stem; stem<<std::hex<<f.upload_hash;
+    touch(f.replacements/(stem.str()+"-index.png"));
+    auto* pack=open_pack(f.root); if(!pack)return;
+    const auto send=[&](unsigned x){hd_texture_pack_track_upload(pack,uint16_t(x),20,8,4,f.upload_words.data(),f.upload_words.size(),nullptr);};
+    send(10);
+    check(hd_texture_pack_match_area(pack,10,20,8,4,&match)==HD_TEXTURE_LOOKUP_NONE,"an indexed replacement is not a 16bpp picture");
+    hd_texture_pack_destroy(pack);
+    touch(f.replacements/(stem.str()+"-0.png"));
+    pack=open_pack(f.root); if(!pack)return;
+    check(hd_texture_pack_match_area(pack,10,20,8,4,&match)==HD_TEXTURE_LOOKUP_NONE,"nothing sent, nothing shown");
+    send(10); send(100);
+    check(hd_texture_pack_match_area(pack,10,20,8,4,&match)==HD_TEXTURE_LOOKUP_FOUND &&
+          match.entry.texture_hash==f.upload_hash && match.entry.palette_hash==0 &&
+          match.upload_width_words==8 && match.upload_height==4 &&
+          match.source_word_x==0 && match.source_y==0,"a whole upload on display matches");
+    const uint64_t first=match.upload_serial;
+    check(hd_texture_pack_match_area(pack,100,20,8,4,&match)==HD_TEXTURE_LOOKUP_FOUND &&
+          match.upload_serial!=first,"the second display buffer has its own upload");
+    int copies[4][4]={};
+    check(hd_texture_pack_copies(pack,first,copies,4)==2 && copies[0][0]+copies[1][0]==110 &&
+          copies[0][1]==20 && copies[1][2]==8 && copies[1][3]==4,"both display buffers hold the picture");
+    check(hd_texture_pack_match_area(pack,12,21,5,2,&match)==HD_TEXTURE_LOOKUP_FOUND &&
+          match.source_word_x==2 && match.source_y==1,"a display inside the upload says where it starts");
+    check(hd_texture_pack_match_area(pack,10,20,9,4,&match)==HD_TEXTURE_LOOKUP_NONE,"a display larger than the upload stays native");
+    check(hd_texture_pack_match_area(pack,1020,20,8,4,&match)==HD_TEXTURE_LOOKUP_ERROR,"a display that wraps is refused");
+    hd_texture_pack_invalidate(pack,17,23,1,1);
+    check(hd_texture_pack_match_area(pack,10,20,8,4,&match)==HD_TEXTURE_LOOKUP_NONE,"one pixel drawn over it and it is no longer that picture");
+    check(hd_texture_pack_match_area(pack,100,20,8,4,&match)==HD_TEXTURE_LOOKUP_FOUND,"the other buffer is untouched");
+    check(hd_texture_pack_copies(pack,match.upload_serial,copies,4)==1 && copies[0][0]==100,"a copy drawn on is not whole");
+    hd_texture_pack_destroy(pack);
+    /* A pack without 16bpp files, and a picture made while the game runs. */
+    Fixture bare; fs::remove(bare.replacements/key_name(bare.wrap_hash,0));
+    pack=open_pack(bare.root); if(!pack)return;
+    std::vector<uint16_t> words(bare.upload_words); words[0]^=0x1111;
+    const uint32_t made=hd_texture_crc32_words_le(words.data(),words.size());
+    const std::vector<uint8_t> rgba(16*8*4,7);
+    hd_texture_pack_track_upload(pack,10,20,8,4,words.data(),words.size(),nullptr);
+    check(hd_texture_pack_match_area(pack,10,20,8,4,&match)==HD_TEXTURE_LOOKUP_NONE &&
+          hd_texture_pack_add_picture(pack,made,0,rgba.data(),16,8)==1 &&
+          hd_texture_pack_match_area(pack,10,20,8,4,&match)==HD_TEXTURE_LOOKUP_FOUND,
+          "a picture added while its upload is on display is found");
+    hd_texture_pack_destroy(pack);
+}
+
 /* The pack in front keeps its own pictures; the other one fills the holes. */
 void test_add_missing() {
     Fixture front, back;
@@ -802,6 +850,30 @@ void test_bounded_preload(Fixture& fixture) {
         hd_texture_pack_destroy(pack);
     }
     {
+        /* A cap that holds two pictures of ten: the 16bpp ones are ready. */
+        Fixture many;
+        fs::path valid;
+        for (const auto& file : fs::directory_iterator(fixture.replacements))
+            if (file.file_size() > 60) valid = file.path();
+        for (unsigned n = 0; n < 10; ++n) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "%08x-%08x.png", 0xabc00000u + n, n % 5 == 3 ? 0u : 0x1000u + n);
+            fs::copy_file(valid, many.replacements / name);
+        }
+        HdTexturePack* pack = open_pack(many.root);
+        if (!pack) return;
+        HdTexturePreloadResult r{};
+        HdTexturePixels pixels{};
+        (void)hd_texture_pack_preload(pack, retained * 2, 1, &r);
+        check(r.loaded == 2, "the cap holds two pictures");
+        for (const uint32_t hash : {0xabc00003u, 0xabc00008u}) {
+            check(hd_texture_pack_acquire_decoded(pack, hash, 0, &pixels) == HD_TEXTURE_LOOKUP_FOUND,
+                  "a 16bpp picture is preloaded before the others");
+            hd_texture_pixels_release(&pixels);
+        }
+        hd_texture_pack_destroy(pack);
+    }
+    {
         HdTexturePack* pack = open_pack(fixture.root);
         if (!pack) return;
         tp::fault_mode() = 1;
@@ -833,6 +905,7 @@ void test_bounded_preload(Fixture& fixture) {
 int main() {
     test_crc_exact_little_endian();
     test_indexed_palette_fallback();
+    test_displayed_area();
     Fixture fixture;
     test_add_missing();
     test_add_picture();

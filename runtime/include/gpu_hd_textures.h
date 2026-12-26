@@ -42,6 +42,7 @@ typedef struct GpuHdTextureDiag {
     uint64_t composition_hits, composition_builds, composition_pixels;
     uint64_t gl_uploads, gl_evictions;
     uint64_t decoded_images, decode_evictions, decoded_bytes;
+    uint64_t displayed_pictures;   /* uploads shown in HD without a draw */
 } GpuHdTextureDiag;
 void gpu_hd_textures_get_diag(GpuHdTextureDiag* out);
 void gpu_hd_textures_note_applied(void);
@@ -120,6 +121,16 @@ void gpu_hd_textures_release_image(GpuHdTextureImage* image);
 int gpu_hd_textures_acquire_gl_draw(uint16_t texpage, uint16_t clut_x,
     uint16_t clut_y, const int limits[4], uint32_t texture_window,
     int semitransparent, GpuHdTextureImage* image);
+/* Renderer thread: the replacement of the picture on display when the game sent
+ * it straight to the screen, in one upload, and nothing was drawn over it since.
+ * origin_u/origin_v: the display's first pixel inside that upload, whose size is
+ * source_width x source_height. *serial names the upload. Beetle format, native
+ * size `width` x `height` in 15-bit pixels. Release the image as usual. */
+int gpu_hd_textures_acquire_display(int x, int y, int width, int height,
+                                    GpuHdTextureImage* image, uint64_t* serial);
+/* Where whole copies of that upload lie (hd_texture_pack_copies). */
+int gpu_hd_textures_display_copies(uint64_t serial, int rects[][4], int capacity);
+void gpu_hd_textures_note_displayed(void);
 
 #ifdef __cplusplus
 }
