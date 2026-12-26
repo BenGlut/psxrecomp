@@ -922,6 +922,61 @@ void upload_index_collect(const HdTexturePack* pack, const RectList& query,
         std::unique(out.items.begin(), out.items.begin() + out.count) - out.items.begin());
 }
 
+/* The different uploads that hold `wanted` together: see hd_texture_pack.h. */
+int match_several(const HdTexturePack* pack, const HdTextureDrawQuery& query, const Rect& wanted,
+                  uint32_t palette_hash, const uint64_t* serials, size_t serial_count,
+                  HdTexturePart* parts, size_t capacity, size_t* part_count, int* bare_last_line) {
+    size_t count = 0;
+    std::vector<Rect> uncovered{wanted};
+    for (size_t i = 0; i < serial_count; ++i) {
+        const auto indexed = pack->upload_by_serial.find(serials[i]);
+        if (indexed == pack->upload_by_serial.end()) continue;
+        const Upload& upload = *indexed->second;
+        if (!pack->texture_hashes.count(upload.hash) || upload.fragments.empty()) continue;
+        /* Whole: every word still there, in one piece of VRAM. */
+        const Rect at{upload.fragments[0].rect.x - upload.fragments[0].source_x,
+                      upload.fragments[0].rect.y - upload.fragments[0].source_y,
+                      upload.width, upload.height};
+        if (!intersects(at, wanted)) continue;
+        size_t words = 0;
+        bool one_place = true;
+        for (const Fragment& fragment : upload.fragments) {
+            words += size_t{fragment.rect.width} * fragment.rect.height;
+            one_place = one_place && fragment.rect.x - fragment.source_x == at.x &&
+                        fragment.rect.y - fragment.source_y == at.y;
+        }
+        if (!one_place || words != size_t{upload.width} * upload.height) continue;
+        auto record = pack->entries.find(make_key(upload.hash, palette_hash));
+        if (record == pack->entries.end() && query.depth != HD_TEXTURE_DEPTH_16BPP)
+            record = pack->entries.find(make_key(upload.hash, HD_TEXTURE_PALETTE_INDEXED));
+        if (record == pack->entries.end() || record->second.ambiguous) continue;
+        if (count == capacity) return HD_TEXTURE_LOOKUP_NONE;
+        HdTexturePart& part = parts[count];
+        fill_entry(record->second, &part.entry);
+        part.x = static_cast<uint16_t>(at.x); part.y = static_cast<uint16_t>(at.y);
+        part.width_words = upload.width; part.height = upload.height;
+        /* Colours and palette entries do not go into one picture. */
+        if ((part.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED) !=
+            (parts[0].entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED)) return HD_TEXTURE_LOOKUP_NONE;
+        ++count;
+        std::vector<Rect> next;
+        for (const Rect& piece : uncovered) {
+            const std::vector<Rect> rest = subtract_rect(piece, at);
+            next.insert(next.end(), rest.begin(), rest.end());
+        }
+        uncovered.swap(next);
+    }
+    if (count == 0) return HD_TEXTURE_LOOKUP_NONE;
+    const unsigned last_line = wanted.y + wanted.height - 1;
+    if (!uncovered.empty()) {
+        if (query.v_last != 255 || wanted.height < 2) return HD_TEXTURE_LOOKUP_NONE;
+        for (const Rect& piece : uncovered) if (piece.y != last_line) return HD_TEXTURE_LOOKUP_NONE;
+        *bare_last_line = 1;
+    }
+    *part_count = count;
+    return HD_TEXTURE_LOOKUP_FOUND;
+}
+
 extern "C" {
 
 int hd_texture_pack_create(const char* explicit_root,
@@ -1517,6 +1572,18 @@ size_t hd_texture_pack_tracking_upload_count(const HdTexturePack* pack) {
 int hd_texture_pack_match(HdTexturePack* pack,
                           const HdTextureDrawQuery* query,
                           HdTextureMatch* out_match) {
+    return hd_texture_pack_match_parts(pack, query, out_match, nullptr, 0, nullptr, nullptr);
+}
+
+int hd_texture_pack_match_parts(HdTexturePack* pack,
+                                const HdTextureDrawQuery* query,
+                                HdTextureMatch* out_match,
+                                HdTexturePart* parts,
+                                size_t part_capacity,
+                                size_t* part_count,
+                                int* bare_last_line) {
+    if (part_count) *part_count = 0;
+    if (bare_last_line) *bare_last_line = 0;
     if (out_match) std::memset(out_match, 0, sizeof(*out_match));
     if (!pack || !query || query->depth > HD_TEXTURE_DEPTH_16BPP ||
         !query->vram || query->vram_word_count < kVramWords)
@@ -1609,6 +1676,9 @@ int hd_texture_pack_match(HdTexturePack* pack,
             candidate_entry = &record->second;
         }
     }
+    if (!candidate && parts && part_count && bare_last_line && wanted_list.count == 1)
+        return match_several(pack, *query, *wanted_list.begin(), palette_hash, candidate_serials,
+                             candidate_count, parts, part_capacity, part_count, bare_last_line);
     if (!candidate || !candidate_entry) return HD_TEXTURE_LOOKUP_NONE;
 
     if (out_match) {

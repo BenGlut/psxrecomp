@@ -215,6 +215,28 @@ int hd_texture_pack_copies(const HdTexturePack* pack,
                            int rects[][4],
                            int capacity);
 
+/* One of several uploads a draw reads together. x and y: where the upload
+ * starts in VRAM, in words and lines. */
+typedef struct HdTexturePart {
+    HdTexturePackEntry entry;
+    uint16_t x, y, width_words, height;
+} HdTexturePart;
+
+/* As hd_texture_pack_match; and when no upload holds the whole draw, the
+ * different ones that hold it together (a page sent in two halves, a font sent
+ * in strips). FOUND with *part_count 0: out_match, one picture. FOUND with
+ * more: that many parts, each still whole in VRAM and replaced, all exact or
+ * all indexed. The last line of the page may belong to none of them (a page of
+ * 256 lines sent as 255): *bare_last_line is then 1 and that line has to come
+ * from VRAM. Every other texel of the draw is in one part. */
+int hd_texture_pack_match_parts(HdTexturePack* pack,
+                                const HdTextureDrawQuery* query,
+                                HdTextureMatch* out_match,
+                                HdTexturePart* parts,
+                                size_t part_capacity,
+                                size_t* part_count,
+                                int* bare_last_line);
+
 /* Live GP0 draw adapter: derives page_x/page_y/depth from the PS1 texpage word
  * and applies the same deterministic residency/CLUT/UV match above. This keeps
  * the renderer's texpage interpretation in the focused unit-test surface. */

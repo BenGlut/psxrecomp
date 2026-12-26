@@ -891,6 +891,82 @@ static void side_by_side_scene(const char* root) {
     check(!ready,"identical uploads that do not line up stay native");
 }
 
+/* A page sent in several different uploads: a draw across them shows the
+ * replacement of each, whether it was sent in halves or in strips. */
+static void several_png(const char* dir,uint32_t texture,uint32_t palette,int width,int height,const uint8_t color[4]) {
+    char path[2304];
+    if(palette==HD_TEXTURE_PALETTE_INDEXED) snprintf(path,sizeof path,"%s/demo-texture-replacements/%08X-index.png",dir,texture);
+    else snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-%x.png",dir,texture,palette);
+    uint8_t* rgba=(uint8_t*)malloc((size_t)width*height*4);
+    for(int n=0;n<width*height;++n) memcpy(rgba+n*4,color,4);
+    FILE* f=fopen(path,"wb");check(f!=NULL,"several uploads: fixture opens");
+    if(f){check(png_write_rgba(f,rgba,width,height),"several uploads: fixture writes");fclose(f);}
+    free(rgba);
+}
+static int several_ready(uint16_t page,int cy,const int limits[4],GpuHdTextureImage* image) {
+    int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(page,0,(uint16_t)cy,limits,0,0,image);
+        if(!ready) SDL_Delay(1);
+    }
+    return ready;
+}
+static void several_uploads_scene(const char* root) {
+    char dir[2048],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    /* Strips of a font: 4 bits, 4 words x 2 lines, pictures of palette entries. */
+    uint16_t strip[3][8],palette[16]={0};
+    for(int n=0;n<8;++n) { strip[0][n]=(uint16_t)(0x5550+n); strip[1][n]=(uint16_t)(0x5650+n); strip[2][n]=(uint16_t)(0x5750+n); }
+    palette[5]=palette[6]=palette[7]=0x03e0; palette[9]=0x001f; palette[10]=0x7c00;
+    const uint8_t entry9[4]={9,0,0,255},entry10[4]={10,0,0,255};
+    several_png(dir,hd_texture_crc32_words_le(strip[0],8),HD_TEXTURE_PALETTE_INDEXED,64,8,entry9);
+    several_png(dir,hd_texture_crc32_words_le(strip[1],8),HD_TEXTURE_PALETTE_INDEXED,64,8,entry10);
+    several_png(dir,hd_texture_crc32_words_le(strip[2],8),HD_TEXTURE_PALETTE_INDEXED,32,4,entry10); /* another scale */
+    /* Halves of a page: 8 bits, 64 words x 255 lines each, pictures in colours. */
+    static uint16_t half[2][64*255],wide[256];
+    for(int n=0;n<64*255;++n) { half[0][n]=(uint16_t)(0x0101+(n&1)); half[1][n]=(uint16_t)(0x0201+(n&1)); }
+    for(int n=1;n<4;++n) wide[n]=0x03e0;
+    wide[4]=0x7fff;
+    const uint32_t wide_hash=hd_texture_crc32_words_le(wide,256);
+    const uint8_t red[4]={255,0,0,255},blue[4]={0,0,255,255};
+    several_png(dir,hd_texture_crc32_words_le(half[0],64*255),wide_hash,256,510,red);
+    several_png(dir,hd_texture_crc32_words_le(half[1],64*255),wide_hash,256,510,blue);
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"several uploads session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);
+    gr_vram_transfer_in(512,0,4,2,strip[0]);gr_vram_transfer_in(512,2,4,2,strip[1]);
+    const int glyph[4]={2,0,9,3},glyph2[4]={10,1,12,2};GpuHdTextureImage image={0},again={0};
+    check(several_ready(8u,300,glyph,&image),"a figure over two strips is replaced");
+    check(image.width==64&&image.height==16&&image.source_width==16&&image.source_height==4&&image.origin_u==0&&
+          image.origin_v==0&&image.alpha_mode==5&&image.rgba[0]==9&&image.rgba[15*64*4]==10,"the two pictures are put together");
+    check(gpu_hd_textures_acquire_draw(8u,0,300,glyph2,0,0,&again)&&again.cache_key==image.cache_key,
+          "another figure over the same strips uses the same picture");
+    gpu_hd_textures_release_image(&image);gpu_hd_textures_release_image(&again);
+    gr_fill_rect(0,0,32,16,0);gr_draw_textured_rect(0,2,8,4,2,0,0,300,8u);capture();
+    check(sample(16,10)[0]>200&&sample(16,10)[2]<20&&sample(16,20)[2]>200&&sample(16,20)[0]<20,"each strip shows its own picture");
+    gr_vram_transfer_in(512,2,4,2,strip[2]);
+    int ready=0;
+    for(int n=0;n<200&&!ready;++n) { ready=gpu_hd_textures_acquire_draw(8u,0,300,glyph,0,0,&image);gpu_hd_textures_release_image(&image);SDL_Delay(1); }
+    check(!ready,"pictures of two scales stay native");
+
+    gr_vram_transfer_in(0,300,256,1,wide);
+    gr_vram_transfer_in(768,256,64,255,half[0]);gr_vram_transfer_in(832,256,64,255,half[1]);
+    static uint16_t line[128];for(int n=0;n<128;++n) line[n]=0x0304;
+    gr_vram_transfer_in(768,511,128,1,line);
+    const uint16_t page=(uint16_t)(12u|(1u<<4)|(1u<<7));const int whole[4]={0,0,255,255};
+    check(several_ready(page,300,whole,&image),"a draw over two halves of a page is replaced");
+    check(image.width==512&&image.height==512&&image.source_width==256&&image.source_height==256&&image.alpha_mode==1&&
+          image.rgba[0]==255&&image.rgba[2]==0&&image.rgba[511*4]==0&&image.rgba[511*4+2]==255,"left half, then right half");
+    const uint8_t* last=image.rgba+510*512*4;
+    check(last[0]==255&&last[1]==255&&last[2]==255&&last[2*4]==0&&last[2*4+1]==255&&last[2*4+2]==0,"the line no upload holds comes from VRAM");
+    gpu_hd_textures_release_image(&image);
+    int kept=0;
+    for(int n=0;n<8;++n) {
+        line[0]=(uint16_t)(0x0401+n);gr_vram_transfer_in(768,511,128,1,line);
+        kept+=gpu_hd_textures_acquire_draw(page,0,300,whole,0,0,&image);gpu_hd_textures_release_image(&image);
+    }
+    check(kept==3,"a line that keeps changing does not cost a picture each time");
+}
+
 /* Reuse the indexed fixture above. Native texels are green, replacement
  * texels are blue. Keep geometry identical for all three cases. */
 static void mmv3_map_snapshot(int matched, int refuse_upload) {
@@ -1524,6 +1600,7 @@ int main(int argc,char** argv) {
     copied_restore_scene(argv[1]);
     long_lived_restore_scene(argv[1]);
     side_by_side_scene(argv[1]);
+    several_uploads_scene(argv[1]);
     hole_blend_scene(argv[1]);
     displayed_picture_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));

@@ -734,6 +734,65 @@ void test_wrapping(Fixture& fixture) {
     hd_texture_pack_destroy(pack);
 }
 
+/* A page sent in several uploads: the draw that crosses them gets them all. */
+void test_several_uploads() {
+    TempTree temp;
+    const fs::path root = temp.path / "pack", files = root / "Example-texture-replacements";
+    fs::create_directories(files);
+    std::ofstream(root / "Hashes.ini") << "[Textures]\n";
+    std::vector<uint16_t> vram(1024u * 512u, 0), words[4];
+    uint32_t hash[4];
+    for (unsigned n = 0; n < 4; ++n) {
+        for (unsigned i = 0; i < 64; ++i) words[n].push_back(static_cast<uint16_t>(n * 256 + i));
+        hash[n] = hd_texture_crc32_words_le(words[n].data(), words[n].size());
+    }
+    const uint32_t palette = hd_texture_hash_clut(vram.data(), vram.size(), 0, 300, HD_TEXTURE_DEPTH_4BPP);
+    char name[64];
+    for (unsigned n : {0u, 1u}) {
+        std::snprintf(name, sizeof name, "%08X-index.png", hash[n]); write_test_png(files / name, 64, 16);
+    }
+    write_test_png(files / key_name(hash[2], palette), 64, 16);
+    HdTexturePack* pack = open_pack(root);
+    if (!pack) return;
+    const auto upload = [&](unsigned n, unsigned x, unsigned y) {
+        hd_texture_pack_track_upload(pack, uint16_t(x), uint16_t(y), 8, 8, words[n].data(), 64, nullptr);
+    };
+    HdTextureDrawQuery q{};
+    q.page_x = 512; q.page_y = 256; q.depth = HD_TEXTURE_DEPTH_4BPP; q.clut_y = 300;
+    q.u_first = 4; q.u_last = 11; q.v_first = 2; q.v_last = 13; q.vram = vram.data(); q.vram_word_count = vram.size();
+    HdTextureMatch one{}; HdTexturePart parts[4]; size_t count = 9; int bare = 9;
+    const auto match = [&] { return hd_texture_pack_match_parts(pack, &q, &one, parts, 4, &count, &bare); };
+
+    upload(0, 512, 256); upload(1, 512, 264);
+    check(hd_texture_pack_match(pack, &q, &one) == HD_TEXTURE_LOOKUP_NONE, "no single upload holds the draw");
+    check(match() == HD_TEXTURE_LOOKUP_FOUND && count == 2 && !bare && parts[0].entry.texture_hash == hash[0] &&
+              parts[0].x == 512 && parts[0].y == 256 && parts[1].entry.texture_hash == hash[1] &&
+              parts[1].y == 264 && parts[1].width_words == 8 && parts[1].height == 8,
+          "two strips, one under the other, hold it together");
+    q.v_last = 5;
+    check(match() == HD_TEXTURE_LOOKUP_FOUND && count == 0 && one.entry.texture_hash == hash[0],
+          "a draw inside one strip still gets that one");
+    q.v_last = 16;
+    check(match() == HD_TEXTURE_LOOKUP_NONE && count == 0, "one line that belongs to neither: native");
+    q.v_last = 13;
+    hd_texture_pack_invalidate(pack, 519, 271, 1, 1);
+    check(match() == HD_TEXTURE_LOOKUP_NONE, "a strip that lost one word, even one not drawn: native");
+    upload(2, 512, 264);
+    check(match() == HD_TEXTURE_LOOKUP_NONE, "a picture in colours beside one in palette entries: native");
+    upload(3, 512, 264);
+    check(match() == HD_TEXTURE_LOOKUP_NONE, "a strip without a picture: native");
+    upload(1, 520, 256); q.u_first = 0; q.u_last = 63; q.v_last = 7;
+    check(match() == HD_TEXTURE_LOOKUP_FOUND && count == 2, "two halves side by side hold it together");
+
+    /* 255 lines sent for a page of 256, as the draw reads all of it. */
+    upload(0, 512, 503); upload(1, 520, 503);
+    q.v_first = 248; q.v_last = 255;
+    check(match() == HD_TEXTURE_LOOKUP_FOUND && count == 2 && bare == 1, "the last line of the page may be bare");
+    upload(0, 512, 502); upload(1, 520, 502);
+    check(match() == HD_TEXTURE_LOOKUP_NONE && !bare, "two bare lines: native");
+    hd_texture_pack_destroy(pack);
+}
+
 void test_ambiguity_fallback() {
     TempTree temp;
     const fs::path direct = temp.path / "ambiguous-texture-replacements";
@@ -915,6 +974,7 @@ int main() {
     test_index_stays_exact(fixture);
     test_tracking_savestate_continuity(fixture);
     test_wrapping(fixture);
+    test_several_uploads();
     test_ambiguity_fallback();
     test_bounded_async_decode(fixture);
     test_bounded_preload(fixture);

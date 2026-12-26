@@ -280,6 +280,14 @@ std::shared_ptr<Composition> find_composition(const std::vector<uint64_t>& signa
         }
     return {};
 }
+void make_composition_room(size_t bytes) {
+    while (!session->compositions.empty() && (session->compositions.size() >= kCompositionCount ||
+           session->composition_bytes + bytes > kCompositionBudget)) {
+        auto oldest = std::min_element(session->compositions.begin(), session->compositions.end(),
+            [](const auto& a, const auto& b) { return a->last_use < b->last_use; });
+        session->composition_bytes -= (*oldest)->rgba.size(); session->compositions.erase(oldest);
+    }
+}
 std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     const std::array<HashedTextureMatch,kMaxParts>& matches, const DecodedParts& decoded, size_t count,
     std::vector<uint64_t> signature, const std::array<uint16_t,256>& palette) {
@@ -304,12 +312,7 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     const uint32_t width = static_cast<uint32_t>(wanted_width), height = static_cast<uint32_t>(wanted_height);
     const size_t bytes = static_cast<size_t>(width) * height * 4u;
     if (bytes > kCompositionBudget) return {};
-    while (!session->compositions.empty() && (session->compositions.size() >= kCompositionCount ||
-           session->composition_bytes + bytes > kCompositionBudget)) {
-        auto oldest = std::min_element(session->compositions.begin(), session->compositions.end(),
-            [](const auto& a, const auto& b) { return a->last_use < b->last_use; });
-        session->composition_bytes -= (*oldest)->rgba.size(); session->compositions.erase(oldest);
-    }
+    make_composition_room(bytes);
     auto result = std::make_shared<Composition>();
     result->signature = std::move(signature); result->width = width; result->height = height;
     result->ready_mask = ready_mask;
@@ -805,14 +808,133 @@ static int lease_beetle(const HdTextureMatch& match, GpuHdTextureImage* image,
     image->height = lease->beetle.height; image->stride = lease->beetle.stride;
     return 1;
 }
+/* A draw over several uploads of a CRC-32 pack: their pictures put together
+ * once, whole, so that every draw over the same uploads uses the same result.
+ * All of them have the same whole scale, or the draw stays native. */
+static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart* parts, size_t count,
+                           bool bare_last_line, GpuHdTextureImage* image, Lease& lease) {
+    const unsigned per_word = 4u >> query.depth;
+    const bool indexed = parts[0].entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED;
+    unsigned x0 = 1024, y0 = 512, x1 = 0, y1 = 0;
+    for (size_t i = 0; i < count; ++i) {
+        x0 = std::min<unsigned>(x0, parts[i].x); x1 = std::max<unsigned>(x1, parts[i].x + parts[i].width_words);
+        y0 = std::min<unsigned>(y0, parts[i].y); y1 = std::max<unsigned>(y1, parts[i].y + parts[i].height);
+    }
+    const unsigned bare = unsigned{query.page_y} + query.v_last;
+    if (bare_last_line) y1 = std::max(y1, bare + 1);
+    const unsigned source_width = (x1 - x0) * per_word, source_height = y1 - y0;
+    image->source_width = source_width; image->source_height = source_height;
+    image->origin_u = (static_cast<int>(x0) - query.page_x) * static_cast<int>(per_word);
+    image->origin_v = static_cast<int>(y0) - query.page_y;
+    image->alpha_mode = indexed ? 5 : 1;
+
+    /* No hashed composition starts with this value: theirs is a page. */
+    std::vector<uint64_t> signature{UINT64_MAX, query.depth, bare_last_line};
+    for (size_t i = 0; i < count; ++i)
+        signature.insert(signature.end(), {
+            (static_cast<uint64_t>(parts[i].entry.texture_hash) << 32) | parts[i].entry.palette_hash,
+            (static_cast<uint64_t>(parts[i].x - x0) << 32) | (parts[i].y - y0)});
+    const size_t same_parts = signature.size();
+    if (bare_last_line) {
+        signature.push_back(bare - y0);
+        signature.push_back(hashed_texture_hash_rect(query.vram, query.vram_word_count, x0, bare, x1 - x0, 1));
+    }
+    lease.composition = find_composition(signature, UINT64_MAX);
+    if (!lease.composition) {
+        /* A bare line the game keeps rewriting must not cost a picture a frame. */
+        size_t versions = 0;
+        for (const auto& old : session->compositions)
+            versions += bare_last_line && old->signature.size() == signature.size() &&
+                        std::equal(signature.begin(), signature.begin() + same_parts, old->signature.begin());
+        if (versions >= 4) return 0;
+        bool ready = true;
+        for (size_t i = 0; i < count; ++i)
+            ready = hd_texture_pack_request_decode(session->beetle, parts[i].entry.texture_hash,
+                        parts[i].entry.palette_hash) == HD_TEXTURE_LOOKUP_FOUND && ready;
+        if (!ready) return 0;
+        std::shared_ptr<Composition> result;
+        unsigned scale_x = 0, scale_y = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const auto& part = parts[i];
+            Lease one;
+            if (hd_texture_pack_acquire_decoded(session->beetle, part.entry.texture_hash,
+                    part.entry.palette_hash, &one.beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+            const unsigned w = part.width_words * per_word, h = part.height;
+            if (!result) {
+                scale_x = one.beetle.width / w; scale_y = one.beetle.height / h;
+                const uint64_t width = uint64_t{source_width} * scale_x, height = uint64_t{source_height} * scale_y;
+                if (!scale_x || !scale_y || width > kCompositionDimension || height > kCompositionDimension ||
+                    width * height * 4 > kCompositionBudget) return 0;
+                result = std::make_shared<Composition>();
+                result->width = static_cast<uint32_t>(width); result->height = static_cast<uint32_t>(height);
+                result->rgba.resize(static_cast<size_t>(width * height * 4));
+            }
+            if (one.beetle.width != w * scale_x || one.beetle.height != h * scale_y) return 0;
+            const size_t left = size_t{part.x - x0} * per_word * scale_x, top = size_t{part.y - y0} * scale_y;
+            for (size_t row = 0; row < one.beetle.height; ++row)
+                std::memcpy(result->rgba.data() + ((top + row) * result->width + left) * 4,
+                            one.beetle.rgba + row * one.beetle.stride, size_t{one.beetle.width} * 4);
+        }
+        if (bare_last_line) {
+            std::array<uint16_t,256> palette{};
+            for (size_t i = 0; query.depth != HD_TEXTURE_DEPTH_16BPP && i < (query.depth ? 256u : 16u); ++i)
+                palette[i] = query.vram[(query.clut_y & 511u) * 1024u + ((query.clut_x + i) & 1023u)];
+            for (size_t u = 0; u < source_width; ++u) {
+                /* The parts may reach over this line where the draw does not read it. */
+                const unsigned word_x = x0 + static_cast<unsigned>(u / per_word);
+                bool held = false;
+                for (size_t i = 0; i < count; ++i)
+                    held = held || (word_x >= parts[i].x && word_x < unsigned{parts[i].x} + parts[i].width_words &&
+                                    bare >= parts[i].y && bare < unsigned{parts[i].y} + parts[i].height);
+                if (held) continue;
+                uint8_t pixel[4];
+                if (indexed) {
+                    const unsigned word = query.vram[size_t{bare} * 1024u + word_x];
+                    const unsigned bits = 16u / per_word;
+                    pixel[0] = static_cast<uint8_t>((word >> (u % per_word * bits)) & ((1u << bits) - 1));
+                    pixel[1] = pixel[2] = 0; pixel[3] = 255;
+                } else {
+                    HdTextureDrawQuery line = query;
+                    line.page_x = static_cast<uint16_t>(x0); line.page_y = static_cast<uint16_t>(bare);
+                    native_pixel(line, palette, static_cast<int>(u), 0, pixel);
+                }
+                for (size_t y = 0; y < scale_y; ++y) for (size_t x = 0; x < scale_x; ++x)
+                    std::memcpy(result->rgba.data() + ((size_t{bare - y0} * scale_y + y) * result->width +
+                                                       u * scale_x + x) * 4, pixel, 4);
+            }
+        }
+        result->signature = std::move(signature);
+        result->ready_mask = UINT64_MAX;
+        make_composition_room(result->rgba.size());
+        ++session->diag.composition_builds;
+        session->diag.composition_pixels += static_cast<uint64_t>(result->width) * result->height;
+        result->cache_key = (UINT64_C(1) << 63) | ++composition_serial;
+        result->last_use = ++session->composition_clock;
+        session->compositions.push_back(result);
+        session->composition_bytes += result->rgba.size();
+        lease.composition = std::move(result);
+    }
+    const auto& composed = *lease.composition;
+    image->rgba = composed.rgba.data(); image->width = composed.width;
+    image->height = composed.height; image->stride = composed.width * 4u;
+    image->cache_key = composed.cache_key;
+    return 1;
+}
 /* The Beetle format: the selected pack, the fallback pack, or both merged. */
 static int acquire_beetle(const HdTextureDrawQuery& query, GpuHdTextureImage* image,
                           bool allow_gl_cache, std::unique_ptr<Lease>& lease) {
     HdTextureMatch match{};
-    if (hd_texture_pack_match(session->beetle, &query, &match) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+    std::array<HdTexturePart, kMaxParts> parts; size_t part_count = 0; int bare_last_line = 0;
+    if (hd_texture_pack_match_parts(session->beetle, &query, &match, parts.data(), parts.size(),
+                                    &part_count, &bare_last_line) != HD_TEXTURE_LOOKUP_FOUND) return 0;
     lease.reset(new (std::nothrow) Lease);
     if (!lease) return 0;
     ++session->diag.matched_draws;
+    if (part_count) {
+        try {
+            return acquire_several(query, parts.data(), part_count, bare_last_line != 0, image, *lease);
+        } catch (const std::exception&) { return 0; }
+    }
     if (!lease_beetle(match, image, allow_gl_cache, lease)) return 0;
     const unsigned pixels_per_word = 4u >> query.depth;
     image->source_width = match.upload_width_words * pixels_per_word;
