@@ -469,6 +469,12 @@ interpreter instead of becoming a fragment that takes in everything behind it.
 The build prints how many entries were left out for this reason.
 `PSX_STATIC_NO_ISOLATED=1` skips all fragments, for comparisons only.
 
+One image with a lot of code makes a very large C file, and the compiler's
+memory follows the size of the file far more than its optimisation level. A
+region above 8 MB of C is therefore cut between functions into several units,
+and with Ninja the compilers running together may use half of the machine's
+memory (`psxrecomp_overlay_static_job_pool`).
+
 During a static-cache playtest set `PSX_OVERLAY_AUTOCOMPILE_OFF=1` and omit the
 configured runtime compilation command. Inspect `autocompile_status` to verify
 that compilation is disabled and no builds ran. Inspect `overlay_loader_status`

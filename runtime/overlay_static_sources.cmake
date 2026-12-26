@@ -103,3 +103,28 @@ function(psxrecomp_overlay_static_sources out_sources out_present)
     set(${out_sources} "${_sources}" PARENT_SCOPE)
     set(${out_present} ${_present} PARENT_SCOPE)
 endfunction()
+
+# Keep a parallel build of the overlay units inside the machine's memory. One
+# compiler needs up to 500 MB for a unit of the size compile_overlays.py writes
+# (STATIC_UNIT_CHARS), and Ninja starts one per logical core whatever the memory.
+# The compilers together may use half of it. Ninja only: other generators ignore
+# job pools. MEMORY_MB and CORES replace what the machine reports (tests).
+function(psxrecomp_overlay_static_job_pool target)
+    cmake_parse_arguments(PSXOP "" "MEMORY_MB;CORES" "" ${ARGN})
+    if(NOT PSXOP_MEMORY_MB)
+        cmake_host_system_information(RESULT PSXOP_MEMORY_MB QUERY TOTAL_PHYSICAL_MEMORY)
+    endif()
+    if(NOT PSXOP_CORES)
+        cmake_host_system_information(RESULT PSXOP_CORES QUERY NUMBER_OF_LOGICAL_CORES)
+    endif()
+    math(EXPR _jobs "${PSXOP_MEMORY_MB} / 1000")
+    if(_jobs LESS 2)
+        set(_jobs 2)
+    endif()
+    if(_jobs LESS PSXOP_CORES)
+        set_property(GLOBAL APPEND PROPERTY JOB_POOLS "${target}_compile=${_jobs}")
+        set_property(TARGET ${target} PROPERTY JOB_POOL_COMPILE "${target}_compile")
+        message(STATUS "${target}: at most ${_jobs} compilers at a time "
+            "(${PSXOP_MEMORY_MB} MB of memory, ${PSXOP_CORES} cores)")
+    endif()
+endfunction()
