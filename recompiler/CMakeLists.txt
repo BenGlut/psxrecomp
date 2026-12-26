@@ -1637,6 +1637,7 @@ if(BUILD_TESTING)
                 codegen_host_toolchain_keep_pack
                 codegen_host_toolchain_steps
                 codegen_host_disc_cfg_handoff
+                codegen_host_program_discs
                 codegen_host_python_version
                 default_renderer_guards
                 mod_owned_display_controls
