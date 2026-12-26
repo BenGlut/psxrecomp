@@ -4071,8 +4071,13 @@ def generate_overlay_dispatch(variants: list) -> str:
 
     unique.sort(key=lambda v: (v['addr'], v['crc'], v['ranges'], v['symbol']))
     by_addr = {}
-    for index, variant in enumerate(unique):
-        variant['range_symbol'] = f'psx_ov_static_ranges_{index:05d}'
+    # Variants over the same bytes share one range list. Every function of an
+    # image has the image's ranges, so most lists repeat, and each array costs
+    # the C compiler memory of its own.
+    range_symbols = {}
+    for variant in unique:
+        variant['range_symbol'] = range_symbols.setdefault(
+            variant['ranges'], f'psx_ov_static_ranges_{len(range_symbols):05d}')
         by_addr.setdefault(variant['addr'], []).append(variant)
 
     lines = [
@@ -4087,13 +4092,12 @@ def generate_overlay_dispatch(variants: list) -> str:
         'static uint64_t psx_ov_static_address_misses = 0;',
         '',
     ]
-    for variant in unique:
+    for ranges, symbol in range_symbols.items():
         flat = []
-        for lo, length in variant['ranges']:
+        for lo, length in ranges:
             flat.extend((f'0x{lo:08X}u', f'0x{length:X}u'))
-        lines.append(
-            f'static const uint32_t {variant["range_symbol"]}[] = '
-            '{ ' + ', '.join(flat) + ' };')
+        lines.append(f'static const uint32_t {symbol}[] = '
+                     '{ ' + ', '.join(flat) + ' };')
 
     # ---- O(1) address lookup ------------------------------------------------
     # The dispatcher is consulted on EVERY interpreted entry, and the
