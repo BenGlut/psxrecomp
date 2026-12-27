@@ -1,6 +1,10 @@
 #pragma once
 /* These fixtures exercise native presentation. Decoder behavior has its own test. */
 #include "gpu_fmv_hd.h"
+#include "gpu_still_hd.h"
+int gpu_still_hd_compose(const uint32_t *p,int w,int h,StillHdImage *out) {(void)p;(void)w;(void)h;(void)out;return 0;}
+void gpu_still_hd_shutdown(void) {}
+int gpu_still_hd_debug_json(char *out,size_t cap) {if(out&&cap)out[0]=0;return 0;}
 int gpu_fmv_hd_lookup(const uint32_t *p,int w,int h,int cw,FmvHdTimeline timeline,FmvHdImage *out) {
     (void)p;(void)w;(void)h;(void)cw;(void)timeline;(void)out;return 0;
 }
