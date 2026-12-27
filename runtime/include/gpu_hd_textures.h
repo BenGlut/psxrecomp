@@ -46,6 +46,9 @@ typedef struct GpuHdTextureDiag {
 } GpuHdTextureDiag;
 void gpu_hd_textures_get_diag(GpuHdTextureDiag* out);
 void gpu_hd_textures_note_applied(void);
+/* A texture filter is on: empty pixels beside a drawing need its colour
+ * (texture_edge_colour.hpp). Called with the render thread idle. */
+void gpu_hd_textures_set_filtered(int on);
 void gpu_hd_textures_note_gl_cache(int eviction);
 /* Non-GL backends can observe native draws for dumping; replacements remain
  * an OpenGL presentation feature. */
