@@ -135,6 +135,18 @@ uint64_t hashed_texture_pack_tracking_digest(const HashedTexturePack* pack);
  * This is not a savestate restoration API. Strong replacement on success. */
 int hashed_texture_pack_copy_tracking(HashedTexturePack* destination,
                                     const HashedTexturePack* source);
+/* Upload tracking as bytes, for the host to keep beside a savestate or a
+ * rewind step: each tracked upload's rectangle, the hash of its words as
+ * uploaded, and the parts of it still intact. It does not depend on the
+ * pack's replacements. It only describes the VRAM it was saved over: the
+ * caller checks that. Loaded uploads replace the tracked ones and have no
+ * copy of their words, so they are never dumped. save returns 0 when no
+ * upload is tracked; free(*data). load returns 0 and changes nothing when the
+ * bytes are not a valid tracking. */
+int hashed_texture_pack_tracking_save(const HashedTexturePack* pack,
+                                    uint8_t** data, size_t* size);
+int hashed_texture_pack_tracking_load(HashedTexturePack* pack,
+                                    const uint8_t* data, size_t size);
 /* Begin before changing native VRAM, end after PSX mask semantics. Default
  * copies invalidate destination identities. ConvertCopiesToWrites updates an
  * existing destination write's original extent when its active region covers

@@ -638,6 +638,10 @@ extern "C" void gpu_hd_textures_end_copy(void) {
 namespace {
 constexpr uint32_t kResidencyMagic = 0x52444850u; /* "PHDR" */
 constexpr uint32_t kResidencyVersion = 2u;   /* 2: + the pack's identity */
+/* A pack with the hashed names: same header, the identity unused (the uploads
+ * it names are the game's, whatever replaces them). */
+constexpr uint32_t kHashedResidencyMagic = 0x48444850u; /* "PHDH" */
+constexpr uint32_t kHashedResidencyVersion = 1u;
 constexpr size_t kResidencyHeader = 16u;
 void put32(uint8_t* at, uint32_t v) { for (int i = 0; i < 4; ++i) at[i] = uint8_t(v >> (8 * i)); }
 uint32_t get32(const uint8_t* at) { uint32_t v = 0; for (int i = 0; i < 4; ++i) v |= uint32_t(at[i]) << (8 * i); return v; }
@@ -645,21 +649,32 @@ uint32_t get32(const uint8_t* at) { uint32_t v = 0; for (int i = 0; i < 4; ++i) 
 extern "C" int gpu_hd_textures_residency_save(uint8_t** data, size_t* size) {
     if (data) *data = nullptr;
     if (size) *size = 0;
-    if (!data || !size || !session || !session->beetle || !native_vram) return 0;
+    if (!data || !size || !session || !native_vram) return 0;
+    gl_renderer_render_thread_sync("hd_residency");   /* it tracks the uploads */
     uint8_t* tracking = nullptr; size_t tracking_size = 0;
-    if (!hd_texture_pack_tracking_state_save(session->beetle, &tracking, &tracking_size)) return 0;
+    if (!(session->beetle
+            ? hd_texture_pack_tracking_state_save(session->beetle, &tracking, &tracking_size)
+            : hashed_texture_pack_tracking_save(session->hashed, &tracking, &tracking_size))) return 0;
     uint8_t* out = static_cast<uint8_t*>(std::malloc(kResidencyHeader + tracking_size));
     if (!out) { std::free(tracking); return 0; }
-    put32(out, kResidencyMagic); put32(out + 4, kResidencyVersion);
+    put32(out, session->beetle ? kResidencyMagic : kHashedResidencyMagic);
+    put32(out + 4, session->beetle ? kResidencyVersion : kHashedResidencyVersion);
     put32(out + 8, hd_texture_crc32_words_le(native_vram, kVramWords));
-    put32(out + 12, hd_texture_pack_identity(session->beetle));
+    put32(out + 12, session->beetle ? hd_texture_pack_identity(session->beetle) : 0u);
     if (tracking_size) std::memcpy(out + kResidencyHeader, tracking, tracking_size);
     std::free(tracking);
     *data = out; *size = kResidencyHeader + tracking_size;
     return 1;
 }
 extern "C" int gpu_hd_textures_residency_load(const uint8_t* data, size_t size) {
-    if (!data || size < kResidencyHeader || !session || !session->beetle || !native_vram) return 0;
+    if (!data || size < kResidencyHeader || !session || !native_vram) return 0;
+    gl_renderer_render_thread_sync("hd_residency");
+    if (!session->beetle) {
+        if (get32(data) != kHashedResidencyMagic || get32(data + 4) != kHashedResidencyVersion) return 0;
+        if (get32(data + 8) != hd_texture_crc32_words_le(native_vram, kVramWords)) return 0;
+        return hashed_texture_pack_tracking_load(session->hashed, data + kResidencyHeader,
+                                                 size - kResidencyHeader);
+    }
     if (get32(data) != kResidencyMagic || get32(data + 4) != kResidencyVersion) return 0;
     /* Saved with another pack: its residency names other uploads. */
     if (get32(data + 12) != hd_texture_pack_identity(session->beetle)) return 0;

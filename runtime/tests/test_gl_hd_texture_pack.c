@@ -1557,6 +1557,32 @@ int main(int argc,char** argv) {
         gr_fill_rect(0,0,16,16,0x001f);
         gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page); capture();
         check(sample(16,16)[0]>200 && sample(16,16)[1]<20,"hashed pictures beside a numeric name are drawn");
+        /* A hashed pack keeps its uploads beside the slot too: a new session
+         * shows its pictures over the loaded VRAM, before the game uploads. */
+        {
+            uint8_t* res=NULL; size_t res_len=0;
+            static uint16_t saved_vram[1024*512];
+            check(gpu_hd_textures_residency_save(&res,&res_len) && res_len>16,"hashed residency saved");
+            memcpy(saved_vram,vram,sizeof(saved_vram));
+            gpu_hd_textures_shutdown();
+            check(gpu_hd_textures_configure(mixed_root,1,0,error,sizeof(error)),"fresh hashed session");
+            memcpy(vram,saved_vram,sizeof(saved_vram));
+            gl_renderer_restage_vram_after_savestate();
+            state(); gr_fill_rect(0,0,16,16,0x001f);
+            gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page); capture();
+            check(sample(16,16)[0]<20 && sample(16,16)[1]>200,"before the hashed load the draw is native");
+            vram[300]^=1u;
+            check(!gpu_hd_textures_residency_load(res,res_len),"hashed residency refused over different VRAM");
+            vram[300]^=1u;
+            check(gpu_hd_textures_residency_load(res,res_len),"hashed residency restored over identical VRAM");
+            wait_ready(0);
+            state(); gr_fill_rect(0,0,16,16,0x001f);
+            gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page); capture();
+            check(sample(16,16)[0]>200 && sample(16,16)[1]<20,"after the load a hashed pack shows its picture");
+            check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"Beetle session over a hashed sidecar");
+            check(!gpu_hd_textures_residency_load(res,res_len),"a Beetle pack refuses a hashed residency");
+            free(res);
+        }
         check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"Beetle session after the numeric pack");
         gr_vram_transfer_in(512,0,4,4,source_words); wait_ready(0);
     }

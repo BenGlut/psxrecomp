@@ -150,10 +150,15 @@ residency beside the slot (`*.hdres`, host metadata only, never in the `.pst`).
 Loading that slot restores it when the restored VRAM is exactly the VRAM it
 was saved with and the same pack is active (the sidecar carries a CRC of the
 whole native VRAM and the pack's identity, a hash of its replacement keys),
-so a HUD uploaded once per race keeps its replacement. Other loads (no
-sidecar, a different pack, `texupload` names, rewind or netplay
-states) need fresh texture uploads from the game before upload-based
-replacements match again; page-based matching remains available. See the
+so a HUD uploaded once per race keeps its replacement. A `texupload` pack
+keeps its own tracking in the same sidecar: each upload's rectangle, hash and
+intact parts, under the same VRAM CRC and under no pack identity, since it
+names what the game uploaded, not what replaces it. Uploads restored this way
+have no copy of their words and are not dumped. A rewind step keeps the same
+data. Other loads (no sidecar, such as a state saved by an earlier build; a
+Beetle pack other than the one saved; netplay states) need fresh texture
+uploads from the game before upload-based replacements match again;
+page-based matching remains available. See the
 [hashed-name texture format notes](HASHED_TEXTURE_FORMAT.md)
 for the exact supported filenames, hashing, alpha behavior, and limitations.
 
