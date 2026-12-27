@@ -61,6 +61,10 @@ class OpenBiosStrings(unittest.TestCase):
         for _ in range(2000):
             self.check(bytes(rng.choice(b"AB \n\xe9") for _ in range(rng.randrange(12))), bytes(rng.choice(b"AB \n\xe9") for _ in range(rng.randrange(4))))
 
+    def test_word_sum(self):
+        # a save state carries this sum (boot_state.c, "bios"): with another one the states that players have are refused
+        self.assertEqual(sum(struct.unpack("<131072I", ROM)) & M, 0xC4DAF192)
+
 
 if __name__ == "__main__":
     unittest.main()

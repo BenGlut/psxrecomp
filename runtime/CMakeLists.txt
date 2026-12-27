@@ -852,6 +852,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --ninja "${PSX_PROFILE_TEST_NINJA}"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/openbios-read-selection")
             set_tests_properties(openbios_read_selection_test PROPERTIES RUN_SERIAL TRUE)
+            add_test(NAME openbios_strings_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_openbios_strings.py")
             add_test(NAME media_jobs_policy_test COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_media_jobs_policy.py"
                 --cmake "${CMAKE_COMMAND}" --cc "${CMAKE_C_COMPILER}"
