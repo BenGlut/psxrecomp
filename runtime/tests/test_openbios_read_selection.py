@@ -15,7 +15,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     source = args.output.resolve() / 'src'
     source.mkdir(parents=True, exist_ok=True)
-    body = '''/* BIOS SHA256: 45d9029b4c1bfebf5db64a3a41e9e42dd2b875359281cb8194433d9d1d4d5c34 */
+    body = '''/* BIOS SHA256: fd3fa80b4a5ffcea6a03bf5c3fc145b83ac3789a17473cfd1343c54941218a32 */
 void OpenBIOS_func_1FC03A78(CPUState* cpu);
 void OpenBIOS_func_1FC03A78(CPUState* cpu) { original_request(cpu); }
 void continuation(CPUState* cpu) { OpenBIOS_func_1FC03A78(cpu); }
@@ -80,7 +80,7 @@ file(WRITE "${{CMAKE_CURRENT_BINARY_DIR}}/selected.txt" "${{_sources}}")
     (source / 'RetailBIOS_full.c').write_text('void retail_bios(void) {}\n', encoding='utf-8')
     configure('retail-bios-default', 'ENHANCED', other_bios=True)
     configure('retail-bios-on', 'ENHANCED', 'ON', other_bios=True)
-    bios.write_text(body.replace('be97ad27', '00000000'), encoding='utf-8')
+    bios.write_text(body.replace('fd3fa80b', '00000000'), encoding='utf-8')
     configure('wrong-image', 'ENHANCED', 'ON', error='audited BIOS image')
     bios.write_text(body.replace('void OpenBIOS_func_1FC03A78(CPUState* cpu) {',
                                  'void missing_read_body(CPUState* cpu) {'), encoding='utf-8')
