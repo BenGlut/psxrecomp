@@ -86,11 +86,12 @@ void gpu_hd_textures_restage(void);
 int gpu_hd_textures_add_picture(const uint16_t* words, int width_words, int height,
                                 uint32_t palette_hash, const uint8_t* rgba,
                                 uint32_t width, uint32_t picture_height);
-/* Savestate sidecar: the Beetle upload residency at save time, bound to a
- * CRC of the whole native VRAM. Loading it after a restage restores the
- * identities only if the restored VRAM is exactly the VRAM they described,
- * so replacements match again without fabricating an upload. save returns 0
- * when there is nothing to keep (no Beetle-format session); free(*data). */
+/* Savestate sidecar (and rewind step): the upload residency at save time,
+ * bound to a CRC of the whole native VRAM. Loading it after a restage restores
+ * the identities only if the restored VRAM is exactly the VRAM they described,
+ * so replacements match again without fabricating an upload. A Beetle-format
+ * session also asks for the same pack. save returns 0 when there is nothing to
+ * keep (no pack, or a hashed-name pack with no upload tracked); free(*data). */
 int gpu_hd_textures_residency_save(uint8_t** data, size_t* size);
 int gpu_hd_textures_residency_load(const uint8_t* data, size_t size);
 

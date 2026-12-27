@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -319,6 +320,41 @@ void reload_tracking(const fs::path& root) {
     check(hashed_texture_pack_match(refreshed.get(),&q,&match) == HD_TEXTURE_LOOKUP_NONE,"destination tracking invalidates independently");
     auto second = create(root); hashed_texture_pack_copy_tracking(second.get(),old.get());
     check(hashed_texture_pack_match(second.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND,"destination invalidation leaves original tracker intact");
+}
+
+/* The host keeps the tracking beside a savestate: a new session has neither
+ * the uploads nor their words. */
+void saved_tracking(const fs::path& root) {
+    png(root/"replacements"/"texupload-C16-000CA76CB9B329DC-4x2-2-0-2x2.png",4,8);
+    config(root,"MaxVRAMWriteSplits: 16\nDumpTextureWidthThreshold: 1\nDumpTextureHeightThreshold: 1\n");
+    std::vector<uint16_t> vram(1024*512); place(vram,66,257,4,words(8));
+    auto saved = create(root); uint8_t* data = nullptr; size_t size = 0;
+    check(!hashed_texture_pack_tracking_save(saved.get(),&data,&size),"no upload, nothing to save");
+    hashed_texture_pack_track_upload(saved.get(),66,257,4,2,vram.data(),vram.size());
+    vram[257*1024+68] ^= 1; hashed_texture_pack_invalidate(saved.get(),68,257,1,1);
+    check(hashed_texture_pack_tracking_save(saved.get(),&data,&size) && data && size,"tracking saved");
+    auto loaded = create(root); HashedTextureMatch match{};
+    auto whole = query(vram,64,256,2,4,5,1,2), intact = query(vram,64,256,2,4,5,2,2), cut = query(vram,64,256,2,4,4,1,1);
+    check(hashed_texture_pack_match(loaded.get(),&intact,&match) == HD_TEXTURE_LOOKUP_NONE,"a new session knows no upload");
+    check(!hashed_texture_pack_tracking_load(loaded.get(),data,size-1),"truncated tracking refused");
+    data[0] ^= 1; check(!hashed_texture_pack_tracking_load(loaded.get(),data,size),"wrong counts refused"); data[0] ^= 1;
+    data[9] ^= 0x40; check(!hashed_texture_pack_tracking_load(loaded.get(),data,size),"rectangle outside VRAM refused"); data[9] ^= 0x40;
+    check(hashed_texture_pack_tracking_load(loaded.get(),data,size),"tracking loaded");
+    uint8_t* again = nullptr; size_t again_size = 0;   /* before a match marks the source used */
+    check(hashed_texture_pack_tracking_save(loaded.get(),&again,&again_size) && again_size == size &&
+          !std::memcmp(again,data,size),"saving what was loaded gives the same bytes");
+    check(hashed_texture_pack_match(loaded.get(),&intact,&match) == HD_TEXTURE_LOOKUP_FOUND && match.origin_u == 4 && match.origin_v == 1,
+          "the intact part of a partly overwritten upload matches again");
+    check(hashed_texture_pack_match(loaded.get(),&cut,&match) == HD_TEXTURE_LOOKUP_NONE,"the overwritten word stays overwritten");
+    auto beside = query(vram,64,256,2,5,5,1,1);
+    check(hashed_texture_pack_match(loaded.get(),&beside,&match) == HD_TEXTURE_LOOKUP_FOUND,"the word beside it matches");
+    check(hashed_texture_pack_match(loaded.get(),&whole,&match) == HD_TEXTURE_LOOKUP_NONE,"a draw over both stays native");
+    char error[512]{};
+    check(hashed_texture_pack_dump_draw(loaded.get(),&intact,0,error,sizeof(error)) == HD_TEXTURE_LOOKUP_NONE,
+          "a loaded upload has no words to dump");
+    hashed_texture_pack_invalidate(loaded.get(),66,257,4,2);
+    check(hashed_texture_pack_match(loaded.get(),&intact,&match) == HD_TEXTURE_LOOKUP_NONE,"a later write ends a loaded upload");
+    std::free(data); std::free(again);
 }
 
 void palettes(const fs::path& root) {
@@ -812,7 +848,7 @@ int main(int argc, char** argv) {
     const fs::path root = fs::temp_directory_path()/fs::u8path("psx-hashed-texture-\xCE\xA9-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
-        fixed_hash_vectors(); names(); page_and_decode(root/"page"); upload(root/"upload"); reload_tracking(root/"reload");
+        fixed_hash_vectors(); names(); page_and_decode(root/"page"); upload(root/"upload"); reload_tracking(root/"reload"); saved_tracking(root/"saved");
         palettes(root/"palettes"); st_alias_duplicates(root/"keys"); failed_payloads(root/"invalid"); dumping(root/"dump");
         official_binary_oracle(root/"official-oracle"); defaults_and_options(root/"defaults");
         immutable_palettes_and_pages(root/"snapshots"); split_coalesce_copy_parts(root/"lifecycle"); copied_pack_ownership(root/"ownership");
