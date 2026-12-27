@@ -230,6 +230,21 @@ int main() {
     check(gpu_still_hd_compose(f.data(), FW, FH, &out), "the way back is shown");
     check_output(f, out, a, &b, "dissolve back");
 
+    // A taller frame with the display area further down (PAL).
+    constexpr int DOWN = 9;
+    std::vector<uint32_t> tall((size_t)FW * (FH + 2 * DOWN), argb(0, 0, 0));
+    std::copy(f.begin(), f.end(), tall.begin() + (size_t)DOWN * FW);
+    gpu_still_hd_origin(DOWN);
+    check(gpu_still_hd_compose(tall.data(), FW, FH + 2 * DOWN, &out), "a display area below the top is shown");
+    for (int y = Y; y < Y + H; y++)
+        for (int x = X; x < X + W; x++) {
+            if (cursor(x, y) || f[y * FW + x] != a.dots[(y - Y) * W + (x - X)]) continue;
+            checked++;
+            check(out.argb[(size_t)((y + DOWN) * SCALE) * out.w + x * SCALE] ==
+                      a.hd[(size_t)((y - Y) * SCALE) * W * SCALE + (x - X) * SCALE], "shifted dot");
+        }
+    gpu_still_hd_origin(0);
+
     gpu_still_hd_shutdown();
     fs::remove_all(root);
     if (failures) { std::cerr << failures << " wrong dots of " << checked << '\n'; return 1; }

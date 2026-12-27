@@ -42,6 +42,7 @@ static SDL_Thread *s_worker;
 static uint32_t *s_frame, *s_out;
 static size_t s_frame_cap, s_out_cap;
 static int s_frame_w, s_frame_h, s_answer;
+static int s_origin, s_frame_origin;    /* rows above the display area */
 static uint64_t s_frame_generation, s_serial;
 
 static uint64_t s_known, s_loads, s_failures, s_composed, s_frames, s_missed;
@@ -236,6 +237,7 @@ void gpu_still_hd_shutdown(void) {
     s_entries = NULL; s_frame = s_out = NULL;
     s_frame_cap = s_out_cap = 0;
     s_frame_w = s_frame_h = s_answer = s_stopping = s_init = 0;
+    s_origin = s_frame_origin = 0;
     s_count = s_scale = 0;
     s_known = s_loads = s_failures = s_composed = s_frames = s_missed = 0;
     s_picture_bytes = 0;
@@ -358,7 +360,7 @@ static int compose(const uint32_t *frame, int w, int h) {
             int stride = 0, known = 0;
             for (int k = 0; k < n && !hd; k++) {
                 const StillHdEntry *e = &s_entries[order[k]->entry];
-                const int px = x - e->x, py = y - e->y;
+                const int px = x - e->x, py = y - s_origin - e->y;
                 if (px < 0 || py < 0 || px >= e->w || py >= e->h ||
                     order[k]->original[(size_t)py * e->w + (size_t)px] != dot) continue;
                 known = 1;
@@ -386,6 +388,13 @@ static int compose(const uint32_t *frame, int w, int h) {
     return hd_dots && (uint64_t)matched * 2u >= (uint64_t)newest->w * newest->h;
 }
 
+void gpu_still_hd_origin(int rows) {
+    if (!s_enabled) return;
+    SDL_LockMutex(s_mutex);
+    s_origin = rows;
+    SDL_UnlockMutex(s_mutex);
+}
+
 int gpu_still_hd_compose(const uint32_t *frame, int w, int h, StillHdImage *out) {
     if (!s_enabled || !frame || !out || w <= 0 || h <= 0 || w > STILL_MAX_SIDE || h > STILL_MAX_SIDE) return 0;
     const size_t dots = (size_t)w * (size_t)h, scale = s_scale;
@@ -400,12 +409,13 @@ int gpu_still_hd_compose(const uint32_t *frame, int w, int h, StillHdImage *out)
         if (grown) { s_out = grown; s_out_cap = dots * scale * scale; s_frame_w = 0; }
     }
     if (dots > s_frame_cap || dots * scale * scale > s_out_cap) { SDL_UnlockMutex(s_mutex); return 0; }
-    if (w != s_frame_w || h != s_frame_h || s_generation != s_frame_generation ||
+    if (w != s_frame_w || h != s_frame_h || s_generation != s_frame_generation || s_origin != s_frame_origin ||
         memcmp(frame, s_frame, dots * sizeof *frame)) {
         s_answer = compose(frame, w, h);
         memcpy(s_frame, frame, dots * sizeof *frame);
         s_frame_w = w; s_frame_h = h;
         s_frame_generation = s_generation;
+        s_frame_origin = s_origin;
         s_serial++;
     }
     const int answer = s_answer;
