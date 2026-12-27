@@ -9544,6 +9544,8 @@ static void depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
      * columns (the same code depth24_present_hold_exec_test renders). */
     const uint32_t rows = gpu_depth24_stage_scanout(
         di, buf, w, (uint32_t)g_video_depth24_trailing_margin);
+    /* HD stills are placed in the display area; the frame may start above it. */
+    gpu_still_hd_origin((int)di->screen_origin_y - (int)di->screen_source_skip_y);
     if (rows == 0u || w < 8u || s_d24_cutover_blank <= 0)
         return;
     s_d24_cutover_blank--;
