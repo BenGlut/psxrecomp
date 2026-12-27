@@ -68,6 +68,7 @@ struct Image {
     std::vector<uint8_t> pixels;
     uint32_t width = 0, height = 0;
     bool compressed = false;
+    bool bare = false;   /* its empty pixels have no colour, see texture_edge_colour.hpp */
 
     size_t rgba_bytes() const {
         if (!width || !height || width > UINT32_MAX / 4 ||

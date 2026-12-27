@@ -3,6 +3,7 @@
 #include "gpu_gl_renderer.h"
 #include "hd_texture_pack.h"
 #include "hashed_texture_pack.h"
+#include "texture_edge_colour.hpp"
 #include "texture_pack_preload.hpp"
 
 #include <algorithm>
@@ -151,6 +152,7 @@ struct Lease {
     HdTexturePixels beetle{};
     HashedTexturePixels hashed{};
     std::shared_ptr<Composition> composition;
+    std::vector<uint8_t> edged;   /* a drawn picture of 16-bit words, see lease_beetle() */
     ~Lease() { hd_texture_pixels_release(&beetle); hashed_texture_pixels_release(&hashed); }
 };
 std::unique_ptr<Session> session;
@@ -344,6 +346,7 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
                 result->rgba.data() + (static_cast<size_t>(y) * width + x) * 4);
         }
     }
+    if (psx_texedge::wanted()) psx_texedge::fill(result->rgba.data(), width, height);
     ++session->diag.composition_builds;
     session->diag.composition_pixels += static_cast<uint64_t>(width) * height;
     result->cache_key = (UINT64_C(1) << 63) | ++composition_serial;
@@ -590,6 +593,14 @@ extern "C" int gpu_hd_textures_debug_uploads_at(int x, int y, char* out, size_t 
     if (out && cap) out[0] = '\0';
     return session ? hd_texture_pack_debug_uploads_at(session->beetle, (unsigned)x, (unsigned)y, out, cap) : 0;
 }
+/* The pictures of a session that began without a filter have black empty
+ * pixels, and so do their GL copies: made again. Turned off, nothing to do:
+ * unfiltered sampling does not see the difference. */
+extern "C" void gpu_hd_textures_set_filtered(int on) {
+    if (psx_texedge::wanted().exchange(on != 0) || !on || !session) return;
+    gl_renderer_clear_hd_texture_cache();
+    session->compositions.clear(); session->composition_bytes = 0;
+}
 extern "C" void gpu_hd_textures_note_applied(void) { if (session) ++session->diag.applied_draws; }
 extern "C" void gpu_hd_textures_note_gl_cache(int eviction) {
     if (session) {
@@ -792,10 +803,14 @@ static int acquire_hashed(const HdTextureDrawQuery& query, int semi, GpuHdTextur
     } catch (const std::exception&) { return 0; }
     return 1;
 }
-/* The pixels of a matched Beetle replacement, or its GL copy. 0: not decoded yet. */
-static int lease_beetle(const HdTextureMatch& match, GpuHdTextureImage* image,
+/* The pixels of a matched Beetle replacement, or its GL copy. 0: not decoded yet.
+ * A picture of 16-bit words (palette 0) has two GL copies when it is both shown
+ * as it is, with black empty pixels, and drawn, with coloured ones for the
+ * texture filters; low word 1 is the shown one. */
+static int lease_beetle(const HdTextureMatch& match, GpuHdTextureImage* image, bool shown,
                         bool allow_gl_cache, std::unique_ptr<Lease>& lease) {
-    image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
+    image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) |
+                       (shown ? 1u : match.entry.palette_hash);
     if (allow_gl_cache && gl_renderer_hd_texture_cached(image->cache_key, generation,
             &image->width, &image->height)) {
         image->stride = image->width * 4u;
@@ -806,6 +821,13 @@ static int lease_beetle(const HdTextureMatch& match, GpuHdTextureImage* image,
             match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
     image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
     image->height = lease->beetle.height; image->stride = lease->beetle.stride;
+    if (!shown && psx_texedge::wanted() && match.entry.palette_hash == 0 && image->stride == image->width * 4u) {
+        try {
+            lease->edged.assign(image->rgba, image->rgba + size_t{image->stride} * image->height);
+            psx_texedge::fill(lease->edged.data(), image->width, image->height);
+            image->rgba = lease->edged.data();
+        } catch (const std::bad_alloc&) {}   /* the picture as it is */
+    }
     return 1;
 }
 /* A draw over several uploads of a CRC-32 pack: their pictures put together
@@ -906,6 +928,8 @@ static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart*
                                                        u * scale_x + x) * 4, pixel, 4);
             }
         }
+        /* Again over the whole: a drawing may end where the next part begins. */
+        if (!indexed && psx_texedge::wanted()) psx_texedge::fill(result->rgba.data(), result->width, result->height);
         result->signature = std::move(signature);
         result->ready_mask = UINT64_MAX;
         make_composition_room(result->rgba.size());
@@ -938,7 +962,7 @@ static int acquire_beetle(const HdTextureDrawQuery& query, GpuHdTextureImage* im
             return acquire_several(query, parts.data(), part_count, bare_last_line != 0, image, *lease);
         } catch (const std::exception&) { return 0; }
     }
-    if (!lease_beetle(match, image, allow_gl_cache, lease)) return 0;
+    if (!lease_beetle(match, image, false, allow_gl_cache, lease)) return 0;
     const unsigned pixels_per_word = 4u >> query.depth;
     image->source_width = match.upload_width_words * pixels_per_word;
     image->source_height = match.upload_height;
@@ -988,7 +1012,7 @@ extern "C" int gpu_hd_textures_acquire_display(int x, int y, int width, int heig
     if (hd_texture_pack_match_area(session->beetle, uint16_t(x), uint16_t(y), uint16_t(width),
                                    uint16_t(height), &match) != HD_TEXTURE_LOOKUP_FOUND) return 0;
     std::unique_ptr<Lease> lease(new (std::nothrow) Lease);
-    if (!lease || !lease_beetle(match, image, true, lease)) { *image = {}; return 0; }
+    if (!lease || !lease_beetle(match, image, true, true, lease)) { *image = {}; return 0; }
     image->source_width = match.upload_width_words; image->source_height = match.upload_height;
     image->origin_u = match.source_word_x; image->origin_v = match.source_y;
     image->alpha_mode = 1;
