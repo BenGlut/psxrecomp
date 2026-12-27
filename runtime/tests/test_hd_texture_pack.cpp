@@ -364,6 +364,8 @@ void test_add_picture() {
     hd_texture_pixels_release(&pixels);
     check(hd_texture_pack_identity(pack) == before, "the pack keeps its identity, so save states still match");
     std::vector<uint8_t> large(size_t(4096) * 4096 * 4);
+    uint32_t noise = 1;    /* added pictures are kept compressed: only one that does not shrink fills the room */
+    for (auto& byte : large) { noise = noise * 1664525u + 1013904223u; byte = uint8_t(noise >> 24); }
     check(hd_texture_pack_add_picture(pack, 2, 0, large.data(), 4096, 4096) == 0 &&
               !hd_texture_pack_has_texture(pack, 2),
           "over the limit nothing is added");
