@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <cstdlib>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -1016,6 +1017,81 @@ int hashed_texture_pack_copy_tracking(HashedTexturePack* destination, const Hash
         return 1;
     } catch (...) { return 0; }
 }
+namespace {
+/* u32 sources, u32 uploads; a source is x, y, w, h (u16), hash (u64), used
+ * (u16); an upload is its source (u32), its intact rectangle and splits (u16). */
+constexpr size_t kTrackingHeader = 8, kTrackingSource = 18, kTrackingUpload = 14;
+void put_le(uint8_t*& at, uint64_t value, unsigned bytes) {
+    for (unsigned i = 0; i < bytes; ++i) *at++ = uint8_t(value >> (8 * i));
+}
+uint64_t get_le(const uint8_t*& at, unsigned bytes) {
+    uint64_t value = 0;
+    for (unsigned i = 0; i < bytes; ++i) value |= uint64_t(*at++) << (8 * i);
+    return value;
+}
+void put_rect(uint8_t*& at, Rect r) { put_le(at,r.x,2); put_le(at,r.y,2); put_le(at,r.w,2); put_le(at,r.h,2); }
+Rect get_rect(const uint8_t*& at) {
+    Rect r{};
+    r.x = unsigned(get_le(at,2)); r.y = unsigned(get_le(at,2));
+    r.w = unsigned(get_le(at,2)); r.h = unsigned(get_le(at,2));
+    return r;
+}
+}
+int hashed_texture_pack_tracking_save(const HashedTexturePack* p, uint8_t** data, size_t* size) {
+    if (data) *data = nullptr;
+    if (size) *size = 0;
+    if (!p || !data || !size || p->uploads.empty()) return 0;
+    try {
+        std::vector<const Source*> sources;
+        std::unordered_map<const Source*, uint32_t> index;
+        for (const auto& upload : p->uploads)
+            if (index.emplace(upload.source.get(), uint32_t(sources.size())).second)
+                sources.push_back(upload.source.get());
+        const size_t bytes = kTrackingHeader + sources.size() * kTrackingSource + p->uploads.size() * kTrackingUpload;
+        uint8_t* out = static_cast<uint8_t*>(std::malloc(bytes));
+        if (!out) return 0;
+        uint8_t* at = out;
+        put_le(at, sources.size(), 4); put_le(at, p->uploads.size(), 4);
+        for (const Source* source : sources) {
+            put_rect(at, source->rect); put_le(at, source->hash, 8); put_le(at, source->used, 2);
+        }
+        for (const auto& upload : p->uploads) {
+            put_le(at, index[upload.source.get()], 4); put_rect(at, upload.active); put_le(at, upload.splits, 2);
+        }
+        *data = out; *size = bytes;
+        return 1;
+    } catch (...) { return 0; }
+}
+int hashed_texture_pack_tracking_load(HashedTexturePack* p, const uint8_t* data, size_t size) {
+    if (!p || !data || size < kTrackingHeader) return 0;
+    const uint8_t* at = data;
+    const size_t source_count = size_t(get_le(at,4)), upload_count = size_t(get_le(at,4));
+    if (source_count > kMaxUploads || upload_count > kMaxUploads ||
+        size != kTrackingHeader + source_count * kTrackingSource + upload_count * kTrackingUpload) return 0;
+    try {
+        std::deque<std::shared_ptr<Source>> sources;
+        for (size_t i = 0; i < source_count; ++i) {
+            auto source = std::make_shared<Source>();
+            source->rect = get_rect(at); source->hash = get_le(at,8); source->used = get_le(at,2) != 0;
+            if (!valid_rect(source->rect)) return 0;
+            sources.push_back(std::move(source));
+        }
+        std::vector<Upload> uploads; uploads.reserve(upload_count);
+        for (size_t i = 0; i < upload_count; ++i) {
+            const size_t source = size_t(get_le(at,4));
+            const Rect active = get_rect(at);
+            const unsigned splits = unsigned(get_le(at,2));
+            if (source >= source_count || !valid_rect(active) || !contains(sources[source]->rect,active)) return 0;
+            uploads.push_back({sources[source],active,splits});
+        }
+        hashed_texture_pack_reset_tracking(p);
+        if (!p->sources.empty()) return 0;   /* a pending dump could not be written */
+        p->uploads.swap(uploads); p->sources.swap(sources);
+        retire_unused(*p);                   /* a source no upload names */
+        ++p->revision;
+        return 1;
+    } catch (...) { return 0; }
+}
 int hashed_texture_pack_track_upload(HashedTexturePack* p, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                                   const uint16_t* vram, size_t count) {
     if (!p) return 0;
@@ -1353,7 +1429,7 @@ int hashed_texture_pack_dump_draw(HashedTexturePack* p, const HdTextureDrawQuery
         if (!p->config.dump_texture_pages) {
             for (const auto& upload : p->uploads) {
                 const Rect observed = intersection(upload.active,rect);
-                if (observed.w && observed.h) changed |= record_usage(*p,*upload.source,observed,*q,st != 0);
+                if (observed.w && observed.h && !upload.source->words.empty()) changed |= record_usage(*p,*upload.source,observed,*q,st != 0);
             }
         } else {
             const Rect page{q->page_x,q->page_y,256/expansion(q->depth),256};
