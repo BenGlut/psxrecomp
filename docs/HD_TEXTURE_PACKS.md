@@ -130,7 +130,11 @@ original artwork. Beetle-keyed RGBA replacements use their own alpha for
 coverage: zero alpha is transparent, and occupied artwork can fill holes in
 the original low-resolution silhouette. Native texels still supply the STP
 bit for PSX blending; where the artwork fills a native hole, its alpha does
-(127 see-through, 255 opaque). Replacement coverage never changes native VRAM.
+(127 see-through, 255 opaque). With the line `blend = replacement` in the
+pack's `Hashes.ini`, the alpha of its RGBA artwork gives that bit everywhere, so
+that a smooth line can separate a see-through part from an opaque one; indexed
+replacements are not concerned. Only OpenGL reads it: Software and Vulkan do not
+display packs. Replacement coverage never changes native VRAM.
 Beetle-keyed uploads keep their identity when the game copies them, whole or
 in part, to another place in VRAM, unless the mask bit altered the copy or the
 copy overlaps itself or wraps. A draw across several uploads of one texture

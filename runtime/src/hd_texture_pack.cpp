@@ -480,6 +480,7 @@ struct EntryRecord {
     std::string logical_path;
     bool ambiguous = false;
     bool added = false;    /* made while the game runs: no file */
+    bool own_blend = false; /* of its pack, also when added to another one */
 };
 
 using DecodedImage = psx_texpreload::Image;
@@ -629,8 +630,9 @@ bool directory_has_pack_png(const fs::path& directory) {
 }
 
 void parse_hashes_ini(const fs::path& path,
-                      std::unordered_map<uint64_t, std::string>* mappings) {
-    if (!mappings) return;
+                      std::unordered_map<uint64_t, std::string>* mappings,
+                      bool* own_blend) {
+    if (!mappings || !own_blend) return;
     std::ifstream input(path);
     if (!input) return;
     std::string line;
@@ -641,6 +643,10 @@ void parse_hashes_ini(const fs::path& path,
             continue;
         const size_t equal = stripped.find('=');
         if (equal == std::string::npos) continue;
+        if (trim(stripped.substr(0, equal)) == "blend") {
+            *own_blend = trim(stripped.substr(equal + 1)) == "replacement";
+            continue;
+        }
         uint32_t texture_hash = 0;
         uint32_t palette_hash = 0;
         if (!parse_key_text(trim(stripped.substr(0, equal)),
@@ -715,6 +721,7 @@ void fill_entry(const EntryRecord& record, HdTexturePackEntry* entry) {
     entry->palette_hash = record.palette_hash;
     entry->replacement_path = record.replacement_path.c_str();
     entry->logical_path = record.logical_path.c_str();
+    entry->own_blend = record.own_blend ? 1 : 0;
 }
 
 } // namespace
@@ -1037,7 +1044,8 @@ int hd_texture_pack_create(const char* explicit_root,
         pack->replacement_root = replacement.lexically_normal().string();
 
         std::unordered_map<uint64_t, std::string> mappings;
-        parse_hashes_ini(hashes_ini, &mappings);
+        bool own_blend = false;
+        parse_hashes_ini(hashes_ini, &mappings, &own_blend);
         pack->logical_mapping_count = mappings.size();
 
         std::vector<fs::path> files;
@@ -1079,6 +1087,7 @@ int hd_texture_pack_create(const char* explicit_root,
             record.replacement_path = path.lexically_normal().string();
             const auto mapping = mappings.find(key);
             if (mapping != mappings.end()) record.logical_path = mapping->second;
+            record.own_blend = own_blend;
             pack->entries.emplace(key, std::move(record));
             pack->texture_hashes.insert(static_cast<uint32_t>(key >> 32));
         }

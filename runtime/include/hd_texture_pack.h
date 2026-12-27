@@ -46,6 +46,7 @@ typedef struct HdTexturePackEntry {
     uint32_t palette_hash;
     const char* replacement_path; /* valid until hd_texture_pack_destroy */
     const char* logical_path;     /* empty when Hashes.ini has no mapping */
+    int own_blend;                /* Hashes.ini says "blend = replacement" */
 } HdTexturePackEntry;
 
 /* A UV interval is inclusive. first > last means that the 8-bit texture

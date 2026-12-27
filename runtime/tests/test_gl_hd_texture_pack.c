@@ -737,6 +737,19 @@ static void hole_blend_scene(const char* root) {
     check(sample(24,18)[0]>100 && sample(24,18)[0]<150,"see-through texel of the box blends");
     check(!memcmp(sample(17,18),sample(24,18),3),"artwork over a native hole blends like the rest of the box");
     check(sample(17,28)[0]>200,"opaque artwork over a native hole stays opaque");
+    check(sample(24,28)[0]>100 && sample(24,28)[0]<150,"opaque artwork over a see-through texel keeps the native bit");
+    /* The same pack, once it says that its artwork gives the blend class. */
+    snprintf(path,sizeof path,"%s/replacements/Hashes.ini",dir);
+    f=fopen(path,"w");check(f!=NULL,"blend line opens");
+    if(f){fputs("blend = replacement\n",f);fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"session with a blend line opens");
+    state();gr_vram_transfer_in(512,0,4,4,words);wait_ready(0);
+    gr_fill_rect(0,0,16,16,0);gr_set_semi_transparency(1,0);
+    gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page);gr_set_semi_transparency(0,0);capture();
+    check(sample(24,18)[0]>100 && sample(24,18)[0]<150,"see-through artwork blends");
+    check(sample(24,28)[0]>200,"opaque artwork over a see-through texel is opaque");
+    check(sample(17,28)[0]>200,"and over a native hole too");
+    remove(path);
 }
 
 /* A game may save an area of VRAM, use it for something else, then put it
@@ -965,6 +978,18 @@ static void several_uploads_scene(const char* root) {
         kept+=gpu_hd_textures_acquire_draw(page,0,300,whole,0,0,&image);gpu_hd_textures_release_image(&image);
     }
     check(kept==3,"a line that keeps changing does not cost a picture each time");
+    /* A pack whose artwork gives the blend class keeps that over several uploads. */
+    char path[2304];snprintf(path,sizeof path,"%s/demo-texture-replacements/Hashes.ini",dir);
+    FILE* f=fopen(path,"w");check(f!=NULL,"several uploads: blend line opens");
+    if(f){fputs("blend = replacement\n",f);fclose(f);}
+    snprintf(path,sizeof path,"%s/demo-texture-replacements",dir);
+    check(gpu_hd_textures_configure(path,1,0,error,sizeof error),"several uploads: session with a blend line opens");
+    state();gr_vram_transfer_in(0,300,256,1,wide);
+    gr_vram_transfer_in(768,256,64,255,half[0]);gr_vram_transfer_in(832,256,64,255,half[1]);
+    line[0]=0x0304;gr_vram_transfer_in(768,511,128,1,line);
+    check(several_ready(page,300,whole,&image)&&image.alpha_mode==6,"the artwork's alpha gives the blend class of the whole");
+    gpu_hd_textures_release_image(&image);
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/Hashes.ini",dir);remove(path);
 }
 
 /* Reuse the indexed fixture above. Native texels are green, replacement

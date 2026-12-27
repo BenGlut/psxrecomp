@@ -826,7 +826,10 @@ static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart*
     image->source_width = source_width; image->source_height = source_height;
     image->origin_u = (static_cast<int>(x0) - query.page_x) * static_cast<int>(per_word);
     image->origin_v = static_cast<int>(y0) - query.page_y;
-    image->alpha_mode = indexed ? 5 : 1;
+    /* The artwork's own alpha only when the packs of all the parts say so. */
+    const bool own_blend = std::all_of(parts, parts + count,
+        [](const HdTexturePart& part) { return part.entry.own_blend != 0; });
+    image->alpha_mode = indexed ? 5 : own_blend ? 6 : 1;
 
     /* No hashed composition starts with this value: theirs is a page. */
     std::vector<uint64_t> signature{UINT64_MAX, query.depth, bare_last_line};
@@ -941,7 +944,8 @@ static int acquire_beetle(const HdTextureDrawQuery& query, GpuHdTextureImage* im
     image->source_height = match.upload_height;
     image->origin_u = query.u_first - (match.source_word_x * pixels_per_word + (query.u_first % pixels_per_word));
     image->origin_v = query.v_first - match.source_y;
-    image->alpha_mode = match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED ? 5 : 1;
+    image->alpha_mode = match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED ? 5 :
+                        match.entry.own_blend ? 6 : 1;
     return 1;
 }
 static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,

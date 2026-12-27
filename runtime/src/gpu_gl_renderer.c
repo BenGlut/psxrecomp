@@ -2285,7 +2285,7 @@ static const char *TEX_FS =
     "  vec2 o=vec2(p)-v_hd_source.xy;\n"
     /* Identical uploads side by side match as one repeated replacement. Whole
      * texels: fract() of a position rounded up to 1.0 would read the far edge. */
-    "  if(v_hd_mode==1 || v_hd_mode==5) o=vec2(ivec2(o+0.5)%ivec2(v_hd_source.zw+0.5));\n"
+    "  if(v_hd_mode==1 || v_hd_mode>=5) o=vec2(ivec2(o+0.5)%ivec2(v_hd_source.zw+0.5));\n"
     "  vec2 t=(o+f)/v_hd_source.zw;\n"
     "  ivec2 size=textureSize(u_hd_texture,0);\n"
     "  ivec2 at=clamp(ivec2(floor(t*vec2(size))),ivec2(0),size-ivec2(1));\n"
@@ -2302,7 +2302,7 @@ static const char *TEX_FS =
     "  vec2 hi=(vec2(v_limits.zw)+1.0-v_hd_source.xy)/v_hd_source.zw-0.5/sz;\n"
     "  vec2 t=clamp((uv-v_hd_source.xy)/v_hd_source.zw,lo,max(lo,hi));\n"
     /* As in hd_texel; inside one upload t stays off 0 and 1 (lo, hi). */
-    "  if(v_hd_mode==1 || v_hd_mode==5) t=fract(t);\n"
+    "  if(v_hd_mode==1 || v_hd_mode>=5) t=fract(t);\n"
     "  return textureGrad(u_hd_texture,t,dx/v_hd_source.zw,dy/v_hd_source.zw);\n"
     "}\n"
     /* [video] texture_lod: mip-level emulation for CLUT/15-bit pages, which
@@ -2422,6 +2422,14 @@ static const char *TEX_FS =
     "      if(hd.a==0.0) discard;\n"
     "      int native=fetch_texel(int(floor(uv.x)),int(floor(uv.y)));\n"
     "      stp=native!=0 ? (native>>15)&1 : (hd.a<0.75 ? 1 : 0);\n"
+    "    } else if(v_hd_mode==6){\n"
+    "      /* The pack says so: the artwork's alpha gives coverage and STP bit\n"
+    "       * alike (below 0.75 STP), so the line between a see-through and an\n"
+    "       * opaque part may leave the native texels. A filtered alpha is a\n"
+    "       * mix of both: the nearest texel decides. */\n"
+    "      if(hd.a==0.0) discard;\n"
+    "      float own=fmode!=0 ? hd_texel(uv,uv).a : hd.a;\n"
+    "      stp=(own>0.0 ? own : hd.a)<0.75 ? 1 : 0;\n"
     "    } else if(v_hd_mode==2){\n"
     "      if(hd.a<128.0/255.0) discard; stp=0;\n"
     "    } else if(v_hd_mode==4){\n"

@@ -337,6 +337,16 @@ void test_scan_mapping(Fixture& fixture) {
           "numeric texture/palette key lookup succeeds");
     check(std::string(entry.logical_path) == "Test/Logical/Four bit.png",
           "lookup exposes the logical path from Hashes.ini");
+    check(!entry.own_blend, "the native STP bit rules unless the pack says otherwise");
+    hd_texture_pack_destroy(pack);
+    std::ofstream(fixture.root / "Hashes.ini", std::ios::app) << "blend = replacement\n";
+    pack = open_pack(fixture.root);
+    check(hd_texture_pack_lookup(pack, fixture.upload_hash,
+                                 fixture.palette4_hash, &entry) ==
+              HD_TEXTURE_LOOKUP_FOUND && entry.own_blend,
+          "Hashes.ini lets the artwork give the blend class");
+    hd_texture_pack_get_info(pack, &info);
+    check(info.logical_mapping_count == 1, "the blend line is not a mapping");
     hd_texture_pack_destroy(pack);
 
     /* The replacement directory is also a valid direct root; sibling
