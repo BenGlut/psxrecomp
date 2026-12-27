@@ -1290,6 +1290,26 @@ class PreparedImageTests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(prepared_files.PreparedError, error):
                 prepared_files.prepare(FakeDisc({'PACK.BIN': data}), dict(prepared_files=[item]))
 
+    def test_scrambled_words_are_unscrambled_by_a_declared_stream(self):
+        plain = self.CODE + b'xy'                                  # a last partial word stays as it is
+        state, scrambled = 5, bytearray(plain)
+        for offset in range(0, len(plain) - 3, 4):
+            state = (state + 0x1111) * 0x2225 & 0xFFFFFFFF
+            struct.pack_into('<I', scrambled, offset, struct.unpack_from('<I', plain, offset)[0] ^ state)
+        scrambled = bytes(scrambled)
+        spec = dict(name='PREPARED/ENGINE', method='xor_lcg32', source=dict(file='ENGINE.BIN'),
+                    seed=5, add='0x1111', mul='0x2225', consumed=len(plain), source_sha256=sha(scrambled),
+                    size=len(plain), sha256=sha(plain))
+        disc = FakeDisc({'ENGINE.BIN': scrambled + b'sector padding'})
+        view = prepared_files.prepare(disc, dict(prepared_files=[spec]))
+        self.assertEqual(view.read('PREPARED/ENGINE'), plain)
+        cases = [(dict(spec, add='0x1112'), 'decoded bytes changed'),
+                 (dict(spec, size=len(scrambled) + 40), 'does not decode'),
+                 ({k: v for k, v in spec.items() if k != 'mul'}, 'lacks')]
+        for item, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(prepared_files.PreparedError, error):
+                prepared_files.prepare(disc, dict(prepared_files=[item]))
+
     def test_disc_set_accepts_any_listed_disc_and_rejects_others_naming_all(self):
         with tempfile.TemporaryDirectory() as directory:
             track = Path(directory) / 'track.bin'

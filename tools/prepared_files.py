@@ -30,6 +30,7 @@ Methods are decoders over bytes only; they never see a path, the disc, or the
 profile's other sections.
 """
 import hashlib
+import struct
 import zlib
 
 import bpe_container
@@ -67,10 +68,30 @@ def _gzip_member(data, spec):
     return output, len(data) - len(decoder.unused_data)
 
 
+def _xor_lcg32(data, spec):
+    """Words XORed with a linear congruential stream: a scrambled overlay.
+
+    Before each little-endian word: `state = (state + add) * mul` modulo 2^32,
+    starting from `seed`; the word is XORed with the new state. The loader has
+    no end marker, so the declared size is the extent; a last partial word is
+    left as it is."""
+    size = number(spec['size'])
+    if not 0 <= size <= len(data):
+        raise ValueError(f'the source holds {len(data):#x} bytes, fewer than the declared {size:#x}')
+    state, add, mul = (number(spec[key]) for key in ('seed', 'add', 'mul'))
+    words = size // 4
+    plain = list(struct.unpack_from(f'<{words}I', data))
+    for index in range(words):
+        state = (state + add) * mul & 0xFFFFFFFF
+        plain[index] ^= state
+    return struct.pack(f'<{words}I', *plain) + data[words * 4:size], size
+
+
 # method -> (decoder(data_from_source_offset, spec) -> (output, consumed),
 #            keys the spec must declare beyond the common ones)
 METHODS = {'bpe_container': (_bpe_container, ('magic',)),
-           'gzip_member': (_gzip_member, ())}
+           'gzip_member': (_gzip_member, ()),
+           'xor_lcg32': (_xor_lcg32, ('seed', 'add', 'mul'))}
 COMMON_KEYS = ('name', 'method', 'source', 'consumed', 'source_sha256', 'size', 'sha256')
 
 

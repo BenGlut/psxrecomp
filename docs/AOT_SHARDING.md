@@ -180,7 +180,9 @@ a later entry may read an earlier one. Prepared names then work in
 `fixed_address_files`, `fixed_address_extents`, `words` and `pointer_strings`, so the
 loader code that fixes the destination is verified against the very bytes that run.
 
-Methods: `bpe_container` (`tools/bpe_container.py`): block-wise byte-pair
+Methods: `xor_lcg32` for scrambled overlays (words XORed with
+`state = (state + add) * mul` modulo 2^32; `seed`, `add` and `mul` are required
+and the declared `size` is the extent); `bpe_container` (`tools/bpe_container.py`): block-wise byte-pair
 expansion, `u32 size, u32 magic, {u32 block size, pair table, symbols}*, 0`. The
 magic is a required parameter.
 
