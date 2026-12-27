@@ -5907,7 +5907,7 @@ void gl_renderer_set_dithering(int mode) {
     if (s_ctx) dither_apply_uniforms();
 }
 int gl_renderer_dithering(void) { return s_dither_mode; }
-static void glb_set_texture_filter(int b) { s_tex_filter = b >= 0 && b <= 3 ? b : 0; sw_set_texture_filter(b != 0); }
+static void glb_set_texture_filter(int b) { s_tex_filter = b >= 0 && b <= 3 ? b : 0; gpu_hd_textures_set_filtered(s_tex_filter != 0); sw_set_texture_filter(b != 0); }
 static int  glb_texture_filter(void) { return s_tex_filter; }
 
 static void glb_set_semi_transparency(int e, int m) { s_semi_en = e; s_semi_mode = m & 3; sw_set_semi_transparency(e, m); }

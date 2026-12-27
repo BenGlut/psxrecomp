@@ -1,4 +1,5 @@
 #include "hd_texture_pack.h"
+#include "texture_edge_colour.hpp"
 #include "texture_pack_preload.hpp"
 
 #ifndef HD_TEXTURE_PACK_DISABLE_PNG_DECODE
@@ -540,6 +541,29 @@ struct DecodeCache {
 
 using PixelLease = psx_texpreload::Lease;
 
+/* On the thread that decodes, so that the renderer only uploads. A picture of
+ * 16-bit words (palette 0) may also be shown as it is, its empty pixels black:
+ * gpu_hd_textures.cpp prepares a copy when one is drawn. */
+void prepare_edges(uint64_t key, DecodedImage& image) {
+    const uint32_t palette = static_cast<uint32_t>(key);
+    if (!palette || palette == HD_TEXTURE_PALETTE_INDEXED) return;
+    image.bare = !psx_texedge::wanted();
+    if (!image.bare) psx_texedge::fill(image.pixels.data(), image.width, image.height);
+}
+/* A filter turned on after the picture was prepared: this copy gets them. */
+void prepare_edges(HdTexturePixels& pixels) {
+    auto* lease = static_cast<PixelLease*>(pixels.lease);
+    const size_t bytes = size_t{pixels.stride} * pixels.height;
+    try {
+        if (!lease->expanded) {
+            lease->expanded.reset(new uint8_t[bytes]);
+            std::memcpy(lease->expanded.get(), pixels.rgba, bytes);
+            pixels.rgba = lease->expanded.get();
+        }
+        psx_texedge::fill(lease->expanded.get(), pixels.width, pixels.height);
+    } catch (const std::bad_alloc&) {}   /* the picture as it is */
+}
+
 void evict_decode_cache(DecodeCache& cache, size_t incoming = 0) {
     while (cache.used + incoming > cache.budget) {
         auto victim = cache.items.end();
@@ -642,6 +666,7 @@ void decode_worker(DecodeCache* cache) {
 
         size_t bytes = 0;
         std::shared_ptr<DecodedImage> decoded = read_image(path, bytes);
+        if (decoded) prepare_edges(key, *decoded);
         std::lock_guard<std::mutex> lock(cache->mutex);
         publish_image(cache, key, std::move(decoded), bytes);
     }
@@ -1188,6 +1213,7 @@ int hd_texture_pack_add_picture(HdTexturePack* pack, uint32_t texture_hash,
         image->width = width;
         image->height = height;
         image->pixels.assign(rgba, rgba + need);
+        prepare_edges(key, *image);
         /* Kept compressed when that is smaller, as preloaded pictures are. */
         psx_texpreload::Budget room(HD_TEXTURE_ADDED_MAX_BYTES - pack->added_bytes);
         if (!image->pin(room)) return 0;
@@ -1932,6 +1958,7 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
             image->height = static_cast<uint32_t>(height);
             image->pixels.assign(loaded.get(), loaded.get() + need);
             loaded.reset();
+            prepare_edges(work_items[k].first, *image);
             if (!image->pin(budget)) { status[k] = tp::kOverBudget; return; }
             images[k] = std::move(image);
             status[k] = tp::kLoaded;
@@ -2004,6 +2031,7 @@ int hd_texture_pack_request_decode(HdTexturePack* pack,
         lock.unlock();
         size_t bytes = 0;
         std::shared_ptr<DecodedImage> decoded = read_image(path, bytes);
+        if (decoded) prepare_edges(key, *decoded);
         lock.lock();
         publish_image(&pack->decode, key, std::move(decoded), bytes);
         found = pack->decode.items.find(key);
@@ -2050,8 +2078,10 @@ int hd_texture_pack_acquire_decoded(HdTexturePack* pack,
         auto image = found->second.image;
         found->second.last_used = ++pack->decode.tick;
         lock.unlock();
-        return PixelLease::acquire(std::move(image), *out_pixels)
-            ? HD_TEXTURE_LOOKUP_FOUND : HD_TEXTURE_LOOKUP_ERROR;
+        const bool bare = image->bare;
+        if (!PixelLease::acquire(std::move(image), *out_pixels)) return HD_TEXTURE_LOOKUP_ERROR;
+        if (bare && psx_texedge::wanted()) prepare_edges(*out_pixels);
+        return HD_TEXTURE_LOOKUP_FOUND;
     } catch (...) { return HD_TEXTURE_LOOKUP_ERROR; }
 }
 

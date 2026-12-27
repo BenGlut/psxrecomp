@@ -673,6 +673,7 @@ static void displayed_picture_scene(const char* root) {
     for(int y=0;y<64;++y) for(int x=0;x<64;++x) {
         uint8_t* p=rgba+(y*64+x)*4; p[0]=p[1]=p[2]=x<32?255:0; p[3]=255;
         if(y==5) { p[0]=255; p[1]=p[2]=0; }
+        if(x>=20&&x<24&&y>=20&&y<24) memset(p,0,4);
     }
     snprintf(path,sizeof path,"%s/replacements/%x-0.png",dir,hd_texture_crc32_words_le(words,16*16));
     FILE* f=fopen(path,"wb");check(f!=NULL,"displayed picture fixture opens");
@@ -687,6 +688,7 @@ static void displayed_picture_scene(const char* root) {
     capture();
     check(sample(8,5)[0]>200 && sample(8,5)[1]<20,"its HD detail is on screen, the right way up");
     check(sample(8,58)[1]>200 && sample(60,40)[0]<8,"and nowhere else");
+    check(sample(21,21)[0]<8,"its empty pixels are black, whatever is beside them");
     check(sample(8,40)[0]==248,"white is as bright as a native upload's");
     gl_renderer_present_vram(0,0,16,16,0,0);gl_renderer_present_vram(0,256,16,16,0,0);
     gpu_hd_textures_get_diag(&diag);
@@ -794,6 +796,76 @@ static void hole_blend_scene(const char* root) {
     check(sample(24,28)[0]>200,"opaque artwork over a see-through texel is opaque");
     check(sample(17,28)[0]>200,"and over a native hole too");
     remove(path);
+}
+
+/* A white drawing with a slanted edge, 0,0,0,0 beside it, on a white screen:
+ * with a texture filter, at its own size and made 2 and 4 times smaller, no
+ * pixel may be darker. palette 0: a picture of 16-bit words. filter_first:
+ * the filter is on before the pack is opened; else it is turned on in the
+ * game, and until then the picture is the file's, 0,0,0,0 included. */
+static void empty_edge_scene(const char* root,int own_blend,int filter_first) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/edges",root);
+    static uint16_t words[2][3][256];uint16_t palette[256]={0};
+    static uint8_t rgba[256*256*4];
+    for(int n=1;n<256;++n) palette[n]=0x7fff;
+    const uint32_t palette_hash=hd_texture_crc32_words_le(palette,256);
+    for(int deep=0;deep<2;++deep) for(int k=0;k<3;++k) {
+        const int count=deep?256:128,size=64<<k;
+        for(int n=0;n<count;++n) words[deep][k][n]=deep?(uint16_t)(0x7fff-k):(uint16_t)(0x0101*(k+1));
+        for(int y=0;y<size;++y) for(int x=0;x<size;++x)
+            memcpy(rgba+(y*size+x)*4,2*x+3*y<(5*size)/2?"\xff\xff\xff\xff":"\0\0\0\0",4);
+        snprintf(path,sizeof path,"%s/replacements/%x-%x.png",dir,
+            hd_texture_crc32_words_le(words[deep][k],count),deep?0:palette_hash);
+        FILE* f=fopen(path,"wb");check(f!=NULL,"empty edge fixture opens");
+        if(f){check(png_write_rgba(f,rgba,size,size),"empty edge fixture writes");fclose(f);}
+    }
+    snprintf(path,sizeof path,"%s/replacements/Hashes.ini",dir);
+    if(own_blend) { FILE* f=fopen(path,"w");check(f!=NULL,"empty edge blend line opens");if(f){fputs("blend = replacement\n",f);fclose(f);} }
+    gr_set_texture_filter(filter_first);
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"empty edge session opens");
+    state();gr_vram_transfer_in(0,300,256,1,palette);
+    const int bounds[4]={0,0,15,15};
+    for(int deep=0;deep<2;++deep) for(int k=0;k<3;++k) {
+        const uint16_t page=(uint16_t)(8u|((deep?2u:1u)<<7));
+        gr_vram_transfer_in(512,0,deep?16:8,16,words[deep][k]);
+        GpuHdTextureImage image={0};int ready=0;
+        for(int n=0;n<2000&&!ready;++n) { ready=gpu_hd_textures_acquire_draw(page,0,300,bounds,0,0,&image);if(!ready)SDL_Delay(1); }
+        check(ready&&image.alpha_mode==(own_blend?6:1),"empty edge replacement is selected");
+        if(!ready) continue;
+        if(!filter_first) {
+            int coloured=0;
+            for(uint32_t n=0;n<image.width*image.height;++n) coloured+=!image.rgba[n*4+3]&&(image.rgba[n*4]||image.rgba[n*4+1]||image.rgba[n*4+2]);
+            check(!coloured,"without a filter the picture is the file's");
+            gr_fill_rect(0,0,32,16,0x7fff);gr_draw_textured_rect(0,0,16,16,0,0,0,300,page);
+            gpu_hd_textures_release_image(&image);
+            gr_set_texture_filter(1);
+            if(!gpu_hd_textures_acquire_draw(page,0,300,bounds,0,0,&image)) { check(0,"empty edge picture stays decoded");continue; }
+        }
+        const int size=64<<k;int alpha=0,edge=0,drawn=0;
+        check(image.width==(uint32_t)size,"empty edge picture has its size");
+        for(int y=0;y<size;++y) for(int x=0;x<size;++x) {
+            const uint8_t* at=image.rgba+(y*size+x)*4;
+            const int in=2*x+3*y<(5*size)/2,near=2*(x-8)+3*(y-8)<(5*size)/2;
+            alpha+=at[3]!=(in?255:0);
+            if(in) drawn+=at[0]!=255||at[1]!=255||at[2]!=255;
+            else if(near) edge+=at[0]!=255;
+        }
+        check(!alpha&&!drawn,"alpha and the drawing are untouched");
+        check(!edge,"empty pixels beside a drawing have its colour");
+        gpu_hd_textures_release_image(&image);
+        for(int filter=0;filter<3;++filter) {
+            gr_set_texture_filter(filter);
+            gr_fill_rect(0,0,32,16,0x7fff);gr_draw_textured_rect(0,0,16,16,0,0,0,300,page);capture();
+            int darkest=255;
+            for(int n=0;n<64*64;++n) if(pixels[n*4]<darkest) darkest=pixels[n*4];
+            if(darkest<240) printf("empty edge: %s, reduced %d, filter %d: darkest %d\n",deep?"16-bit":"8-bit",1<<k,filter,darkest);
+            check(darkest>=240,"no dark line round a drawing");
+        }
+        gr_set_texture_filter(filter_first);
+    }
+    gr_set_texture_filter(0);
+    if(own_blend) remove(path);
 }
 
 /* A game may save an area of VRAM, use it for something else, then put it
@@ -1705,6 +1777,7 @@ int main(int argc,char** argv) {
     side_by_side_scene(argv[1]);
     several_uploads_scene(argv[1]);
     hole_blend_scene(argv[1]);
+    for(int n=0;n<4;++n) empty_edge_scene(argv[1],n&1,n>>1);
     displayed_picture_scene(argv[1]);
     copied_picture_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));

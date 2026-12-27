@@ -139,6 +139,12 @@ pack's `Hashes.ini`, the alpha of its RGBA artwork gives that bit everywhere, so
 that a smooth line can separate a see-through part from an opaque one; indexed
 replacements are not concerned. Only OpenGL reads it: Software and Vulkan do not
 display packs. Replacement coverage never changes native VRAM.
+With a texture filter on, an edge mixes colours with the empty pixels beside it.
+An empty pixel stored as 0,0,0,0 therefore takes the colour of the nearest drawn
+ones, up to 16 pixels away, when the picture is decoded; one that hides another
+colour keeps it. Without a filter pictures stay as their file has them: they
+compress better, so that more of them fit in the preload. This concerns CRC-32 artwork in colours and pictures put
+together from several parts, not indexed or single hashed replacements.
 Beetle-keyed uploads keep their identity when the game copies them, whole or
 in part, to another place in VRAM, unless the mask bit altered the copy or the
 copy overlaps itself or wraps. A draw across several uploads of one texture
