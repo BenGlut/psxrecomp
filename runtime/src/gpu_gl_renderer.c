@@ -82,6 +82,7 @@
 #include "gl_scale_limits.h"
 #include "gpu_sw_renderer.h"
 #include "gpu_fmv_hd.h"
+#include "gpu_still_hd.h"
 #include "gpu_gl_renderer.h"
 #include "ws_shutter.h"
 #include "integer_fit.h"
@@ -7443,10 +7444,22 @@ int gl_renderer_fmv_hd_debug_json(char *out, size_t capacity) {
     GL_RT_SYNC("fmv_hd_debug_json");
     return gpu_fmv_hd_debug_json(out, capacity);
 }
+int gl_renderer_still_hd_debug_json(char *out, size_t capacity) {
+    GL_RT_SYNC("still_hd_debug_json");
+    return gpu_still_hd_debug_json(out, capacity);
+}
 static int s_fmvhd_w = 0, s_fmvhd_h = 0;
 static uint64_t s_fmvhd_serial = 0;
+static GLuint s_stillhd_tex = 0;
+static int s_stillhd_w = 0, s_stillhd_h = 0;
+static uint64_t s_stillhd_serial = 0;
 static void fmv_hd_release(void) {
     gpu_fmv_hd_shutdown();
+    gpu_still_hd_shutdown();
+    if (s_ctx && s_stillhd_tex) glDeleteTextures(1, &s_stillhd_tex);
+    s_stillhd_tex = 0;
+    s_stillhd_w = s_stillhd_h = 0;
+    s_stillhd_serial = 0;
     if (s_ctx && s_fmvhd_tex) glDeleteTextures(1, &s_fmvhd_tex);
     s_fmvhd_tex = 0;
     s_fmvhd_w = s_fmvhd_h = 0;
@@ -7524,6 +7537,22 @@ void gl_renderer_set_cpu_wide_shutter(uint32_t open_q16, int reveal_src, int tot
     s_cpu_wide_shutter_total = total_src;
 }
 
+static void upload_still_hd_tex(const StillHdImage *hd) {
+    if (!s_stillhd_tex) glGenTextures(1, &s_stillhd_tex);
+    glBindTexture(GL_TEXTURE_2D, s_stillhd_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (hd->w != s_stillhd_w || hd->h != s_stillhd_h) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, hd->w, hd->h, 0, GL_BGRA, GL_UNSIGNED_BYTE, hd->argb);
+        s_stillhd_w = hd->w; s_stillhd_h = hd->h;
+    } else if (hd->serial != s_stillhd_serial) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, hd->w, hd->h, GL_BGRA, GL_UNSIGNED_BYTE, hd->argb);
+    }
+    s_stillhd_serial = hd->serial;
+}
+
 void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linear,
                          int force_4_3, int content_w, uint64_t guest_cycle,
                          uint64_t guest_frame, uint64_t guest_epoch,
@@ -7542,6 +7571,9 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
                                          decode_serial };
         if (gpu_fmv_hd_lookup(pixels, src_w, src_h, content_w, timeline, &hd)) { present_fmv_hd(&hd); return; }
     } else gpu_fmv_hd_reset_tracking();
+    /* A 24-bit still of the pack on screen: its HD dots, in the same rect. */
+    StillHdImage still;
+    const int still_hd = s_present_d24 && gpu_still_hd_compose(pixels, src_w, src_h, &still);
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, ww, wh);
@@ -7596,10 +7628,13 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
                            : -1;          /* AA off: nearest, no shader work */
     glViewport(lx, ly, lw, lh);
     p_glActiveTexture(PSXGL_TEXTURE0);
-    upload_present_tex(pixels, src_w, src_h, filt_mode >= 0 ? 1 : 0);
+    if (still_hd) upload_still_hd_tex(&still);
+    else upload_present_tex(pixels, src_w, src_h, filt_mode >= 0 ? 1 : 0);
     p_glUseProgram(s_present_prog); p_glUniform1i(s_present_uTex, 0);
     present_set_gamma(s_present_uGamma, 1);
-    present_set_sharp(filt_mode, src_w, src_h, lw, lh);
+    /* An HD picture is usually shown smaller than itself: plain linear. */
+    if (still_hd) present_set_sharp(0, still.w, still.h, lw, lh);
+    else present_set_sharp(filt_mode, src_w, src_h, lw, lh);
     /* CPU present texture holds exactly the display rect, so v_uv spans it and
      * pitch == display height == src_h. */
     PRESENT_SCANLINE(src_h, src_h, lh);
@@ -7620,7 +7655,7 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     } else {
         p_glUniform4f(s_present_uUvRect, 0.f, 0.f, 1.f, 1.f);
     }
-    const int chroma = s_fmv_chroma && s_present_d24;
+    const int chroma = s_fmv_chroma && s_present_d24 && !still_hd;
     if (chroma) {
         /* present_set_sharp only sets the source size for filtered modes; the
          * chroma tent needs it in every mode. */

@@ -71,6 +71,12 @@ typedef struct MDECDebugEvent {
  * per display-frame to detect active MDEC video (FMV) vs idle. */
 uint32_t mdec_get_decode_count(void);
 
+/* Presentation listener for 24-bit pictures (gpu_still_hd): the words sent and
+ * the macroblocks they decoded to. Also called after a state load. */
+typedef void (*MdecPictureHook)(const uint16_t *input, uint32_t halfwords,
+                                const uint8_t *output, uint32_t bytes);
+void mdec_set_picture_hook(MdecPictureHook hook);
+
 void mdec_debug_get_state(MDECDebugState *out);
 uint64_t mdec_debug_get_event_total(void);
 uint32_t mdec_debug_copy_events(uint64_t seq_lo, uint64_t seq_hi,
