@@ -664,6 +664,15 @@ static void append_color_macroblock(const int16_t *crblk, const int16_t *cbblk,
 static volatile uint32_t g_mdec_decode_count = 0;
 uint32_t mdec_get_decode_count(void) { return g_mdec_decode_count; }
 
+/* Presentation listeners (gpu_still_hd) see each 24-bit picture: the words the
+ * game sent and what they decoded to. Read only. */
+static MdecPictureHook s_picture_hook;
+void mdec_set_picture_hook(MdecPictureHook hook) { s_picture_hook = hook; }
+static void note_picture(void) {
+    if (s_picture_hook && mdec.output_depth == 2 && mdec.input_count && mdec.output_size)
+        s_picture_hook(mdec.input, mdec.input_count, mdec.output, mdec.output_size);
+}
+
 static void execute_decode(void) {
     uint32_t pos = 0;
     uint32_t end = mdec.input_count;
@@ -710,6 +719,7 @@ static void execute_decode(void) {
      * The 4/8-bit luma path above is texture decompression, not video. */
     mdec_last_color_decode_cycle = psx_cycle_count;
     trace_event(MDEC_EVT_DECODE_DONE, mdec.output_size);
+    note_picture();
 }
 
 static void execute_command(void) {
@@ -1264,5 +1274,6 @@ int mdec_snapshot_read(const uint8_t *p, uint32_t len) {
         mdec_last_color_decode_cycle = MDEC_NEVER_DECODED;
     else
         mdec_last_color_decode_cycle = psx_cycle_count - age;
+    note_picture();     /* the picture the state was saved on */
     return 1;
 }
