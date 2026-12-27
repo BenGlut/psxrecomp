@@ -34,7 +34,7 @@ typedef struct StillHdEntry {
     uint32_t image;         /* img/%05u */
     uint16_t w, h;          /* picture shown */
     uint16_t coded_h;       /* decoded height: macroblocks run down columns */
-    int16_t x, y;           /* where the picture sits in the presented frame */
+    int16_t x, y;           /* where the picture sits in the display area */
     uint16_t reserved;
 } StillHdEntry;
 
@@ -53,6 +53,9 @@ int gpu_still_hd_init(void);
  * (macroblocks of 768 bytes, in decode order). */
 void gpu_still_hd_decoded(const uint16_t *input, uint32_t halfwords,
                           const uint8_t *output, uint32_t bytes);
+/* Presenter owner: the rows of the frame above the display area. A PAL frame
+ * holds 576 rows and centres a 480-line picture in them. */
+void gpu_still_hd_origin(int rows);
 /* Presenter: a 24-bit frame (0xAARRGGBB, w x h). Returns 1 and fills *out when
  * a known picture is on screen. */
 int gpu_still_hd_compose(const uint32_t *frame, int w, int h, StillHdImage *out);
