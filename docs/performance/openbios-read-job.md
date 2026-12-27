@@ -6,7 +6,7 @@ to retain the original generated request. Oracle builds also retain the
 generated firmware. Existing CMake caches explicitly set to OFF remain OFF;
 set the option to ON to adopt this default in those build directories.
 The audited OpenBIOS image is
-`be97ad279c0330d4ab77334c922da3c869e5792078bbd321654d02f0303e491e`.
+`45d9029b4c1bfebf5db64a3a41e9e42dd2b875359281cb8194433d9d1d4d5c34`.
 It replaced `fabe498f...` on 2026-12-09 for the memory card fix
 pcsx-redux/nugget#418. The audited request, `cdromBlockReading` at
 0xBFC03A78-0xBFC03CEB, is byte for byte the same in both images, and the RAM
