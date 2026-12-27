@@ -28,6 +28,7 @@ int gte_geometry_correction_lookup_probe(uint32_t p,int32_t *x,int32_t *y) { (vo
 #endif
 static uint32_t rw(uint32_t a) { uint32_t v; memcpy(&v,ram+(a&0x1FFFFFu),4); return v; }
 uint32_t psx_read_word(uint32_t a) { return rw(a); }
+uint32_t psx_host_read_word(uint32_t a) { return rw(a); }
 static void ww(uint32_t a,uint32_t v) { memcpy(ram+(a&0x1FFFFFu),&v,4); }
 static uint8_t rb(uint32_t a) { return ram[a&0x1FFFFFu]; }
 static void wb(uint32_t a,uint8_t v) { ram[a&0x1FFFFFu]=v; }
