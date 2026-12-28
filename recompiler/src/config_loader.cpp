@@ -860,6 +860,14 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
     if (runtime.contains("overlay_backend")) {
         rt.overlay_backend = toml::find<std::string>(runtime, "overlay_backend");
     }
+    if (runtime.contains("bios_heap")) {
+        const std::string heap = toml::find<std::string>(runtime, "bios_heap");
+        if (heap != "retail" && heap != "bios") {
+            throw std::runtime_error(fmt::format(
+                "[runtime] bios_heap must be \"bios\" or \"retail\": \"{}\"", heap));
+        }
+        rt.bios_heap_retail = heap == "retail";
+    }
     if (runtime.contains("overlay_region_floor")) {
         const auto& v = toml::find(runtime, "overlay_region_floor");
         uint32_t floor = 0;
