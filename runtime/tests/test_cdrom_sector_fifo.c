@@ -1,5 +1,9 @@
 /* Synthetic-sector integration tests for the actual CD controller. */
 #include "../src/cdrom.c"
+
+/* A test that needs audio tracks fills these; the others see one data track. */
+static int test_track_count = 1;
+static uint32_t test_track_start[4], test_track_pregap[4];
 /* Byte sizes of the trailing CDF5..CDF7 snapshot sections (tag + fields, see
  * cdrom_snap_emit), used to address fields of the current layout. */
 #define CDROM_SNAP_CDF5_BYTES (4u + sizeof cd_pending_vol + sizeof cd_decode_vol)
@@ -507,9 +511,9 @@ void iso_close(void* h) {test_last_closed=h;}
 int iso_has_subq_replacements(void* h) {(void)h;return 0;}
 int iso_read_subq(void* h,uint32_t lba,uint8_t* b,int n,int* v) {(void)h;(void)lba;(void)b;(void)n;*v=0;return 0;}
 int iso_read_cdda_sector(void* h,uint32_t lba,uint8_t* b,int n) {(void)h;(void)lba;memset(b,0,n);return 0;}
-uint32_t iso_cdda_track_start_lba(void* h,int track) {(void)h;(void)track;return 0;}
-uint32_t iso_cdda_track_pregap_lba(void* h,int track) {(void)h;(void)track;return 0;}
-int iso_cdda_track_count(void* h) {(void)h;return 1;}
+uint32_t iso_cdda_track_start_lba(void* h,int track) {(void)h;return track > 0 && track < 4 ? test_track_start[track] : 0;}
+uint32_t iso_cdda_track_pregap_lba(void* h,int track) {(void)h;return track > 0 && track < 4 ? test_track_pregap[track] : 0;}
+int iso_cdda_track_count(void* h) {(void)h;return test_track_count;}
 uint32_t iso_cdda_sector_count(void* h) {(void)h;return 1000;}
 int iso_cdda_track_is_audio(void* h,int track) {(void)h;(void)track;return 0;}
 uint32_t iso_sector_count(void* h) {(void)h;return 1000;}

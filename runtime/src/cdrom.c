@@ -2567,6 +2567,7 @@ static void exec_command(uint8_t cmd) {
             track = cdda_track;
             track_lba = (int)iso_cdda_track_start_lba(iso_handle, track);
         } else {
+            int found;
             /* GetlocP reports drive/sub-Q position, not the data buffer's
              * header (GetlocL). SeekL/SeekP update this cursor even though
              * they leave reading stopped; Pause retains it. SetLoc alone
@@ -2574,6 +2575,14 @@ static void exec_command(uint8_t cmd) {
              * THPS2 polling the previous asset's position after its initial
              * music seek, so it never issued ReadS to start the track. */
             lba = msf_to_lba(read_min, read_sec, read_sect);
+            /* The track under the head, stopped as well as playing. Tomb Raider
+             * seeks into an audio track's pregap and sends Play only once
+             * GetlocP names that track with index 0. */
+            found = lba > 0 ? cdda_track_for_lba((uint32_t)lba) : 0;
+            if (found > 1) {
+                track = found;
+                track_lba = (int)iso_cdda_track_start_lba(iso_handle, track);
+            }
         }
         if (subq_replacements_active) update_last_valid_subq((uint32_t)lba);
         if (subq_replacements_active && last_valid_subq_available) {
@@ -2582,10 +2591,12 @@ static void exec_command(uint8_t cmd) {
         } else {
             int rm, rs, rf;
             int am, as, af;
-            lba_to_msf(lba - track_lba, 0, &rm, &rs, &rf);
+            /* Index 0 is the pregap: the relative time counts down to index 1. */
+            int rel = lba - track_lba;
+            lba_to_msf(rel < 0 ? -rel : rel, 0, &rm, &rs, &rf);
             lba_to_msf(lba, 150, &am, &as, &af);
             response_push(bin_to_bcd(track));
-            response_push(0x01);
+            response_push(lba < track_lba && track > 1 ? 0x00 : 0x01);
             response_push(bin_to_bcd(rm));
             response_push(bin_to_bcd(rs));
             response_push(bin_to_bcd(rf));
