@@ -676,6 +676,9 @@ struct RuntimeConfig {
     // default 1); only with texture_lod. OpenGL only.
     int                   video_texture_lod = 0;
     int                   video_anisotropic_filtering = 1;
+    // screen_reads_hires: a 15-bit sprite that copies a framebuffer back (motion
+    // blur) is sampled at internal resolution (OpenGL, above 1x).
+    bool                  video_screen_reads_hires = false;
     // accurate_blending: one 8-bit basis (k*8) for every VRAM write so GL
     // semi-transparency truncates exactly like the PS1's 5-bit blend.
     // Default true: PS1 colour/blend correctness. OpenGL only.
