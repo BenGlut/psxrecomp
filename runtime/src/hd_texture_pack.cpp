@@ -508,6 +508,7 @@ struct DecodeCache {
     uint64_t tick = 0;
     bool started = false;
     bool stop = false;
+    bool now = false;   /* "decode = at once" in the pack's Hashes.ini */
 
     ~DecodeCache() {
         {
@@ -537,6 +538,71 @@ void evict_decode_cache(DecodeCache& cache, size_t incoming = 0) {
 }
 
 #ifndef HD_TEXTURE_PACK_DISABLE_PNG_DECODE
+std::shared_ptr<DecodedImage> read_image(const std::string& path, size_t& bytes) {
+    std::shared_ptr<DecodedImage> decoded;
+    bytes = 0;
+    /* Allocation failure (encoded buffer, RGBA copy) must not escape the
+     * thread entry: the item fails like an undecodable image. */
+    try {
+        std::vector<uint8_t> encoded;
+        {
+            std::ifstream input(path, std::ios::binary | std::ios::ate);
+            std::streamoff length = -1;
+            if (input) length = static_cast<std::streamoff>(input.tellg());
+            if (length > 0 && static_cast<uint64_t>(length) <= kMaxPngFileBytes &&
+                static_cast<uint64_t>(length) <=
+                    static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+                encoded.resize(static_cast<size_t>(length));
+                input.seekg(0);
+                if (!input.read(reinterpret_cast<char*>(encoded.data()), length))
+                    encoded.clear();
+            }
+        }
+        int width = 0;
+        int height = 0;
+        int components = 0;
+        std::unique_ptr<stbi_uc, void (*)(void*)> loaded(
+            encoded.empty() ? nullptr : stbi_load_from_memory(
+                encoded.data(), static_cast<int>(encoded.size()),
+                &width, &height, &components, 4),
+            stbi_image_free);
+        if (loaded && width > 0 && height > 0 &&
+            static_cast<uint64_t>(width) * static_cast<uint64_t>(height) <=
+                std::numeric_limits<size_t>::max() / 4) {
+            bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+            decoded = std::make_shared<DecodedImage>();
+            decoded->width = static_cast<uint32_t>(width);
+            decoded->height = static_cast<uint32_t>(height);
+            decoded->pixels.assign(loaded.get(), loaded.get() + bytes);
+        }
+    } catch (...) {
+        decoded.reset();
+        bytes = 0;
+    }
+
+    return decoded;
+}
+
+/* The caller holds cache->mutex. A picture another thread published stays. */
+void publish_image(DecodeCache* cache, uint64_t key, std::shared_ptr<DecodedImage> decoded, size_t bytes) {
+    auto it = cache->items.find(key);
+    if (it == cache->items.end() || it->second.state == DecodeState::Ready) return;
+    if (!decoded || bytes > cache->budget) {
+        it->second.state = DecodeState::Failed;
+        return;
+    }
+    evict_decode_cache(*cache, bytes);
+    if (cache->used + bytes > cache->budget) {
+        it->second.state = DecodeState::Failed;
+        return;
+    }
+    it->second.image = std::move(decoded);
+    it->second.bytes = bytes;
+    it->second.last_used = ++cache->tick;
+    it->second.state = DecodeState::Ready;
+    cache->used += bytes;
+}
+
 void decode_worker(DecodeCache* cache) {
 #ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -551,69 +617,15 @@ void decode_worker(DecodeCache* cache) {
             key = cache->queue.front();
             cache->queue.pop_front();
             auto it = cache->items.find(key);
-            if (it == cache->items.end()) continue;
+            if (it == cache->items.end() || it->second.state != DecodeState::Queued) continue;
             it->second.state = DecodeState::Loading;
             path = it->second.path;
         }
 
-        std::shared_ptr<DecodedImage> decoded;
         size_t bytes = 0;
-        /* Allocation failure (encoded buffer, RGBA copy) must not escape the
-         * thread entry: the item fails like an undecodable image. */
-        try {
-            std::vector<uint8_t> encoded;
-            {
-                std::ifstream input(path, std::ios::binary | std::ios::ate);
-                std::streamoff length = -1;
-                if (input) length = static_cast<std::streamoff>(input.tellg());
-                if (length > 0 && static_cast<uint64_t>(length) <= kMaxPngFileBytes &&
-                    static_cast<uint64_t>(length) <=
-                        static_cast<uint64_t>(std::numeric_limits<int>::max())) {
-                    encoded.resize(static_cast<size_t>(length));
-                    input.seekg(0);
-                    if (!input.read(reinterpret_cast<char*>(encoded.data()), length))
-                        encoded.clear();
-                }
-            }
-            int width = 0;
-            int height = 0;
-            int components = 0;
-            std::unique_ptr<stbi_uc, void (*)(void*)> loaded(
-                encoded.empty() ? nullptr : stbi_load_from_memory(
-                    encoded.data(), static_cast<int>(encoded.size()),
-                    &width, &height, &components, 4),
-                stbi_image_free);
-            if (loaded && width > 0 && height > 0 &&
-                static_cast<uint64_t>(width) * static_cast<uint64_t>(height) <=
-                    std::numeric_limits<size_t>::max() / 4) {
-                bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-                decoded = std::make_shared<DecodedImage>();
-                decoded->width = static_cast<uint32_t>(width);
-                decoded->height = static_cast<uint32_t>(height);
-                decoded->pixels.assign(loaded.get(), loaded.get() + bytes);
-            }
-        } catch (...) {
-            decoded.reset();
-            bytes = 0;
-        }
-
+        std::shared_ptr<DecodedImage> decoded = read_image(path, bytes);
         std::lock_guard<std::mutex> lock(cache->mutex);
-        auto it = cache->items.find(key);
-        if (it == cache->items.end()) continue;
-        if (!decoded || bytes > cache->budget) {
-            it->second.state = DecodeState::Failed;
-            continue;
-        }
-        evict_decode_cache(*cache, bytes);
-        if (cache->used + bytes > cache->budget) {
-            it->second.state = DecodeState::Failed;
-            continue;
-        }
-        it->second.image = std::move(decoded);
-        it->second.bytes = bytes;
-        it->second.last_used = ++cache->tick;
-        it->second.state = DecodeState::Ready;
-        cache->used += bytes;
+        publish_image(cache, key, std::move(decoded), bytes);
     }
 }
 #endif
@@ -631,8 +643,8 @@ bool directory_has_pack_png(const fs::path& directory) {
 
 void parse_hashes_ini(const fs::path& path,
                       std::unordered_map<uint64_t, std::string>* mappings,
-                      bool* own_blend) {
-    if (!mappings || !own_blend) return;
+                      bool* own_blend, bool* decode_now) {
+    if (!mappings || !own_blend || !decode_now) return;
     std::ifstream input(path);
     if (!input) return;
     std::string line;
@@ -645,6 +657,10 @@ void parse_hashes_ini(const fs::path& path,
         if (equal == std::string::npos) continue;
         if (trim(stripped.substr(0, equal)) == "blend") {
             *own_blend = trim(stripped.substr(equal + 1)) == "replacement";
+            continue;
+        }
+        if (trim(stripped.substr(0, equal)) == "decode") {
+            if (trim(stripped.substr(equal + 1)) == "at once") *decode_now = true;
             continue;
         }
         uint32_t texture_hash = 0;
@@ -1045,7 +1061,7 @@ int hd_texture_pack_create(const char* explicit_root,
 
         std::unordered_map<uint64_t, std::string> mappings;
         bool own_blend = false;
-        parse_hashes_ini(hashes_ini, &mappings, &own_blend);
+        parse_hashes_ini(hashes_ini, &mappings, &own_blend, &pack->decode.now);
         pack->logical_mapping_count = mappings.size();
 
         std::vector<fs::path> files;
@@ -1832,6 +1848,7 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
     try {
         namespace tp = psx_texpreload;
         std::lock_guard<std::mutex> preload(pack->decode.preload_mutex);
+        if (pack->decode.now) return 1;   /* nothing to decode ahead: the draw does it */
         std::vector<std::pair<uint64_t, std::string>> work_items;
         size_t per_image = 0;
         {
@@ -1952,8 +1969,29 @@ int hd_texture_pack_request_decode(HdTexturePack* pack,
     if (record == pack->entries.end() || record->second.ambiguous)
         return HD_TEXTURE_LOOKUP_ERROR;
 
-    std::lock_guard<std::mutex> lock(pack->decode.mutex);
+    std::unique_lock<std::mutex> lock(pack->decode.mutex);
     auto found = pack->decode.items.find(key);
+    if (pack->decode.now && (found == pack->decode.items.end() ||
+            (found->second.state != DecodeState::Ready && found->second.state != DecodeState::Failed))) {
+        /* The pack asks for its pictures at once: a picture the game shows as
+         * soon as it has loaded it (a backdrop) never appears native first. */
+        if (pack->decode.budget == 0) return HD_TEXTURE_LOOKUP_ERROR;
+        if (found == pack->decode.items.end()) {
+            DecodeItem item;
+            item.path = record->second.replacement_path;
+            item.state = DecodeState::Loading;
+            found = pack->decode.items.emplace(key, std::move(item)).first;
+        }
+        const std::string path = found->second.path;
+        lock.unlock();
+        size_t bytes = 0;
+        std::shared_ptr<DecodedImage> decoded = read_image(path, bytes);
+        lock.lock();
+        publish_image(&pack->decode, key, std::move(decoded), bytes);
+        found = pack->decode.items.find(key);
+        return found != pack->decode.items.end() && found->second.state == DecodeState::Ready
+            ? HD_TEXTURE_LOOKUP_FOUND : HD_TEXTURE_LOOKUP_ERROR;
+    }
     if (found != pack->decode.items.end()) {
         if (found->second.state == DecodeState::Ready) {
             found->second.last_used = ++pack->decode.tick;

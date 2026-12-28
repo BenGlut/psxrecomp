@@ -748,6 +748,14 @@ static void copied_picture_scene(const char* root) {
     check(!memcmp(before+256*1024+8,vram+256*1024+8,8*sizeof before[0]),"guest VRAM keeps the native copy");
     gr_vram_transfer_in(0,256,16,16,other);capture_at(256);
     check(sample(40,5)[0]<100 && sample(40,5)[0]==sample(40,40)[0],"a copy the pack does not know stays native");
+    /* "decode = at once": the very first copy already shows the pack's picture. */
+    snprintf(path,sizeof path,"%s/replacements/Hashes.ini",dir);
+    f=fopen(path,"w");check(f!=NULL,"decode line opens");
+    if(f){fputs("decode = at once\n",f);fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"session that decodes at once opens");
+    state();gr_vram_transfer_in(0,256,16,16,words);capture_at(256);
+    check(sample(8,5)[0]>200 && sample(8,5)[1]<20,"the first copy shows the HD picture at once");
+    remove(path);
 }
 
 /* A see-through box whose artwork fills a native hole (a smoother corner) is
