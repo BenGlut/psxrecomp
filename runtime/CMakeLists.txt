@@ -999,6 +999,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-texture-lod-results")
         set_tests_properties(gl_texture_lod_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
+        # [video] screen_reads_hires: a sprite copy of the other framebuffer
+        # keeps the internal resolution; off, the native pixels as before.
+        add_test(NAME gl_screen_reads_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_render_thread.py" --single
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_screen_reads.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "${_gl_scale_sdl_inc}"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-screen-reads-results")
+        set_tests_properties(gl_screen_reads_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
         # PS1 semi-transparency modes and mask bit at 4x with PGXP depth and
         # the render thread, against the formulas and the software reference
         # ([video] accurate_blending on; off is measured and printed).

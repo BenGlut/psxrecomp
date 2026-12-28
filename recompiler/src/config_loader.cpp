@@ -1176,6 +1176,8 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
             else throw std::runtime_error(fmt::format(
                 "[video] texture_lod must be \"off\" or \"mipmap\": {}", mode));
         }
+        if (video.contains("screen_reads_hires"))
+            rt.video_screen_reads_hires = toml::find<bool>(video, "screen_reads_hires");
         if (video.contains("anisotropic_filtering")) {
             const auto n = toml::find<int>(video, "anisotropic_filtering");
             if (n < 1 || n > 16) throw std::runtime_error(fmt::format(

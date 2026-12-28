@@ -375,6 +375,11 @@ void gl_renderer_set_pgxp_depth(int on);
  * minified world textures, with up to `aniso` taps along the footprint's
  * major axis. mode 0 (default) leaves sampling exactly as before. */
 void gl_renderer_set_texture_lod(int mode, int aniso);
+/* [video] screen_reads_hires: above 1x, a 15-bit sprite that reads from the other
+ * framebuffer (motion blur, trails) samples it at internal resolution.
+ * Off (default) it reads the native pixels, as the console's GPU does. The
+ * game's own video memory is the same either way. */
+void gl_renderer_set_screen_reads_hires(int on);
 int  gl_renderer_texture_lod(void);
 int  gl_renderer_anisotropy(void);
 /* [video] accurate_blending: store every VRAM write in the k*8/255 basis so

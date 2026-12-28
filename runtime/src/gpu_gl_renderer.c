@@ -1016,6 +1016,21 @@ static void c5_to_float(uint16_t c, float *r, float *g, float *b) {
  * gpu_textured_triangle. */
 static int s_dither_mode = 1, s_dither_bit = 0;
 static int s_prim_shaded = 0, s_prim_rect = 0;
+/* [video] screen_reads_hires: a 15-bit sprite that reads another framebuffer
+ * (motion blur, trails) samples a copy of the hr surface instead of the native
+ * mirror, so what it draws back keeps the internal resolution. The
+ * framebuffers are the recent screen-sized draw areas (a game also sets areas
+ * over several pictures, to clear them: those are not framebuffers).
+ * s_prim_screen marks the sprite being queued; its vertices carry texture
+ * depth 3. */
+static int s_screen_reads = 0, s_prim_screen = 0, s_screen_fresh = 0;
+#define FB_AREAS 4
+static int s_fb_area[FB_AREAS][4];        /* x, y, w, h; w 0 = unused */
+static int s_fb_next = 0;
+static int s_screen_area[4];              /* what the copy holds */
+static GLuint s_screen_tex = 0, s_screen_fbo = 0;
+static int s_screen_tw = 0, s_screen_th = 0;
+static GLint s_uScreenOrigin = -1, s_uScreenScale = -1;
 static Mmv3TitleRun s_mmv3_title;
 /* Added to a geometry vertex's a_col.a (as 2*131072) for an eligible prim. */
 #define GPU_GEO_DITHER_CODE 262144.0f
@@ -2189,7 +2204,11 @@ static const char *TEX_FS =
     "uniform int u_bcls;      /* bloom source pass (gl_postfx.inc): 0 off, 2 clear, 1 mark */\n"
     "flat in ivec2 v_tpage;   /* texture page base, VRAM px */\n"
     "flat in ivec2 v_clut;    /* CLUT base, VRAM px */\n"
-    "flat in int v_depth;     /* 0=4bit 1=8bit 2=15bit */\n"
+    "flat in int v_depth;     /* 0=4bit 1=8bit 2=15bit 3=15bit screen copy */\n"
+    "uniform sampler2D u_screen;       /* a framebuffer at internal resolution */\n"
+    "uniform ivec2 u_screen_origin;\n"
+    "uniform int u_screen_scale;\n"
+    "vec2 g_sub = vec2(0.0);           /* the fragment's place inside its texel */\n"
     "flat in int v_raw;       /* 1 = no color modulation */\n"
     "flat in ivec4 v_limits;  /* prim uv sampling bounds (inclusive, post-wrap) */\n"
     "flat in int v_semi;      /* GP0 command has semi-transparency enabled */\n"
@@ -2227,6 +2246,15 @@ static const char *TEX_FS =
     "  } else {\n"
     "    u = clamp(u, v_limits.x, v_limits.z);\n"
     "    v = clamp(v, v_limits.y, v_limits.w);\n"
+    "  }\n"
+    "  if (v_depth == 3) {\n"
+    "    ivec2 p = ivec2((vec2(v_tpage - u_screen_origin + ivec2(u, v)) + g_sub) * float(u_screen_scale));\n"
+    "    ivec2 size = textureSize(u_screen, 0);\n"
+    "    if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, size)))\n"
+    "      return vram_at(v_tpage.x + u, v_tpage.y + v);\n"
+    "    vec4 c = texelFetch(u_screen, p, 0);\n"
+    "    ivec3 k = ivec3(c.rgb * 255.0 + 0.5) >> 3;\n"
+    "    return k.r | (k.g << 5) | (k.b << 10) | (c.a >= 0.5 ? 0x8000 : 0);\n"
     "  }\n"
     "  if (v_depth == 0) {\n"
     "    int px = vram_at(v_tpage.x + (u >> 2), v_tpage.y + v);\n"
@@ -2384,6 +2412,7 @@ static const char *TEX_FS =
     "   * AND this prim's packet carried full GTE projection provenance, so the\n"
     "   * default is the PS1's affine (noperspective) mapping. */\n"
     "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
+    "  g_sub = min(fract(uv) + vec2(1.0 / 512.0), vec2(0.999));\n"
     "  vec2 dx=dFdx(uv), dy=dFdy(uv);\n"
     "  /* The pixels a widened edge adds repeat the triangle's own edge texel.\n"
     "   * v_limits is not enough: it can include the end texel no pixel of the\n"
@@ -3998,6 +4027,10 @@ static void bind_textured_resources(GLuint source, GLuint palette, GLuint hd) {
     glBindTexture(GL_TEXTURE_2D, palette);
     p_glActiveTexture(PSXGL_TEXTURE0 + 2);
     glBindTexture(GL_TEXTURE_2D, hd ? hd : s_up_tex);
+    if (s_screen_tex) {
+        p_glActiveTexture(PSXGL_TEXTURE0 + 3);
+        glBindTexture(GL_TEXTURE_2D, s_screen_tex);
+    }
     p_glActiveTexture(PSXGL_TEXTURE0);
     if (!sampler_units_once_on()) {
         p_glUniform1i(s_uVram, 0);
@@ -5410,7 +5443,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2];   vp[7] = 1.0f;
             vp[8]  = (float)base_x;  vp[9]  = (float)base_y;        /* a_tpage  */
             vp[10] = (float)clut_x;  vp[11] = (float)clut_y;        /* a_clut   */
-            vp[12] = (float)depth;   vp[13] = (float)rawtex;        /* a_depth, a_raw */
+            vp[12] = (float)(s_prim_screen ? 3 : depth);   vp[13] = (float)rawtex;        /* a_depth, a_raw */
             vp[14] = (float)lim[0];  vp[15] = (float)lim[1];        /* a_limits */
             vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
             vp[18] = (semi >= 0 ? (float)(semi + 1) : 0.0f)          /* a_semi code */
@@ -5756,6 +5789,12 @@ void gl_renderer_set_texture_lod(int mode, int aniso) {
     if (s_ctx) lod_apply_uniforms();
 }
 int gl_renderer_texture_lod(void) { return s_tex_lod; }
+void gl_renderer_set_screen_reads_hires(int on) {
+    GL_RT_SYNC("screen_reads");
+    if (s_ctx) { flush_flat_batch(); flush_tex_batch(); hiw_flush_queue(); }
+    s_screen_reads = on != 0;
+    s_screen_fresh = 0;
+}
 int gl_renderer_anisotropy(void) { return s_tex_aniso; }
 static GLint s_uAccurate = -1, s_geo_uAccurate = -1;
 static void accurate_apply_uniforms(void) {
@@ -5858,7 +5897,16 @@ static void glb_set_draw_area(int x1,int y1,int x2,int y2) {
         s_mmv3_title.valid = 0;
     if (s_depth_used && (x1 != s_area_x1 || y1 != s_area_y1 || x2 != s_area_x2 || y2 != s_area_y2))
         DEPTH_REQUEST_CLEAR(DCLR_AREA);   /* PGXP depth: a new drawing area starts clean */
-    flush_flat_batch(); flush_tex_batch(); s_area_x1=x1; s_area_y1=y1; s_area_x2=x2; s_area_y2=y2; sw_set_draw_area(x1,y1,x2,y2); }
+    flush_flat_batch(); flush_tex_batch(); s_area_x1=x1; s_area_y1=y1; s_area_x2=x2; s_area_y2=y2; sw_set_draw_area(x1,y1,x2,y2);
+    s_screen_fresh = 0;
+    const int w = x2 - x1 + 1, h = y2 - y1 + 1;
+    if (w >= 256 && w <= 640 && h >= 192 && h <= 256) {
+        for (int i = 0; i < FB_AREAS; i++)
+            if (s_fb_area[i][0] == x1 && s_fb_area[i][1] == y1 && s_fb_area[i][2] == w && s_fb_area[i][3] == h) return;
+        int *a = s_fb_area[s_fb_next];
+        a[0] = x1; a[1] = y1; a[2] = w; a[3] = h;
+        s_fb_next = (s_fb_next + 1) % FB_AREAS;
+    } }
 static void glb_get_draw_area(int *x1,int *y1,int *x2,int *y2) { sw_get_draw_area(x1,y1,x2,y2); }
 static void glb_set_draw_offset(int x,int y) {
     if (x != s_off_x || y != s_off_y) s_mmv3_title.valid = 0;
@@ -6037,12 +6085,69 @@ static void glb_draw_flat_rect(int x,int y,int w,int h,uint16_t c){
     if (!s_raster_ok) return;
     gpu_flat_rect(x,y,w,h,c, s_semi_en?s_semi_mode:-1);
 }
+/* The framebuffer a 15-bit sprite reads from, if it is not the one being drawn;
+ * NULL otherwise. The sprite must start inside it; it may run past an edge (a
+ * grid of 128-row sprites over a 240-row picture), and those texels are read
+ * from the native mirror as before. */
+static const int *screen_read_area(int w, int h, int u, int v, uint16_t tp) {
+    if (((tp >> 7) & 3) != 2 || u < 0 || v < 0 || w <= 0 || h <= 0 || u + w > 256 || v + h > 256) return NULL;
+    const int sx = (tp & 0xF) * 64 + u, sy = ((tp >> 4) & 1) * 256 + v;
+    for (int i = 0; i < FB_AREAS; i++) {
+        const int *a = s_fb_area[i];
+        if (!a[2] || sx < a[0] || sy < a[1] || sx >= a[0] + a[2] || sy >= a[1] + a[3]) continue;
+        if (a[0] <= s_area_x2 && a[0] + a[2] > s_area_x1 && a[1] <= s_area_y2 && a[1] + a[3] > s_area_y1) continue;
+        return a;
+    }
+    return NULL;
+}
+
+static int make_fbo(GLuint *out_fbo, GLuint color_tex, GLuint stencil_rb);
+
+/* Copy that framebuffer at the surface's scale, once per draw area: a texture
+ * of the surface being drawn into cannot be sampled. 0 = keep the native read. */
+static int screen_read_copy(const int *a) {
+    if (s_screen_fresh && !memcmp(s_screen_area, a, sizeof(s_screen_area))) return 1;
+    flush_flat_batch(); flush_tex_batch(); hiw_flush_queue(); flush_cpu_upload();
+    const int S = s_hr_scale, tw = a[2] * S, th = a[3] * S;
+    GLint prog = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+    if (tw != s_screen_tw || th != s_screen_th) {
+        if (!s_screen_tex) glGenTextures(1, &s_screen_tex);
+        p_glActiveTexture(PSXGL_TEXTURE0 + 3);
+        glBindTexture(GL_TEXTURE_2D, s_screen_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        p_glActiveTexture(PSXGL_TEXTURE0);
+        if (s_screen_fbo) p_glDeleteFramebuffers(1, &s_screen_fbo);
+        s_screen_fbo = 0; s_screen_tw = s_screen_th = 0;
+        if (!make_fbo(&s_screen_fbo, s_screen_tex, 0)) { s_screen_reads = 0; return 0; }
+        s_screen_tw = tw; s_screen_th = th;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
+    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_screen_fbo);
+    p_glBlitFramebuffer(a[0] * S, a[1] * S, (a[0] + a[2]) * S, (a[1] + a[3]) * S,
+                        0, 0, tw, th, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    p_glUseProgram(s_tex_prog);
+    p_glUniform2i(s_uScreenOrigin, a[0], a[1]);
+    p_glUniform1i(s_uScreenScale, S);
+    p_glUseProgram((GLuint)prog);
+    memcpy(s_screen_area, a, sizeof(s_screen_area));
+    s_screen_fresh = 1;
+    return 1;
+}
+
 static void glb_draw_textured_rect(int x,int y,int w,int h,int u,int v,uint16_t cx,uint16_t cy,uint16_t tp){
     const int native_required = cpu_raster_required();
     if (native_required && !s_hd_native_authority)
         sw_draw_textured_rect(x,y,w,h,u,v,cx,cy,tp);
-    if (s_raster_ok)
-        { s_prim_rect = 1; gpu_textured_rect(x,y,w,h, u,v, u+w,v+h, cx,cy,tp, s_semi_en?s_semi_mode:-1); s_prim_rect = 0; }
+    if (s_raster_ok) {
+        const int *a = s_screen_reads && s_hr_scale > 1 && !hiw_on() ? screen_read_area(w, h, u, v, tp) : NULL;
+        s_prim_screen = a && screen_read_copy(a);
+        s_prim_rect = 1; gpu_textured_rect(x,y,w,h, u,v, u+w,v+h, cx,cy,tp, s_semi_en?s_semi_mode:-1); s_prim_rect = 0;
+        s_prim_screen = 0;
+    }
     if (native_required && s_hd_native_authority) {
         int faithful = native_draw_begin();
         sw_draw_textured_rect(x,y,w,h,u,v,cx,cy,tp);
@@ -6719,6 +6824,13 @@ static int init_gpu_raster(void) {
     accurate_apply_uniforms();
     s_uLimits   = p_glGetUniformLocation(s_tex_prog, "u_limits");
     s_uHdTexture = p_glGetUniformLocation(s_tex_prog, "u_hd_texture");
+    s_uScreenOrigin = p_glGetUniformLocation(s_tex_prog, "u_screen_origin");
+    s_uScreenScale = p_glGetUniformLocation(s_tex_prog, "u_screen_scale");
+    p_glUseProgram(s_tex_prog);
+    p_glUniform1i(p_glGetUniformLocation(s_tex_prog, "u_screen"), 3);
+    p_glUseProgram(0);
+    s_screen_tex = s_screen_fbo = 0; s_screen_tw = s_screen_th = 0; s_screen_fresh = 0;
+    memset(s_fb_area, 0, sizeof(s_fb_area)); s_fb_next = 0;
     if (sampler_units_once_on()) {
         p_glUseProgram(s_tex_prog);
         p_glUniform1i(s_uVram, 0);

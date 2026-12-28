@@ -1416,6 +1416,7 @@ static int           g_video_fmv_chroma = 0;   /* [video] fmv_chroma_smoothing /
 static int           g_video_integer_scaling = 0;   /* [video] integer_scaling / PSX_INTEGER_SCALING */
 /* [video] texture_lod / anisotropic_filtering; PSX_TEXTURE_LOD / PSX_ANISO. */
 static int           g_video_texture_lod = 0, g_video_aniso = 1;
+static int           g_video_screen_reads_hires = 0;   /* [video] screen_reads_hires / PSX_SCREEN_READS_HIRES */
 static int           g_video_accurate_blending = 1;   /* [video] accurate_blending / PSX_ACCURATE_BLENDING */
 static int           g_video_dithering = 1;   /* [video] dithering / PSX_DITHERING */
 /* [video] upscaler / fsr_sharpness (PSX_UPSCALER=off|fsr1 and
@@ -21328,6 +21329,7 @@ int main(int argc, char** argv) {
             gl_renderer_set_hd_menu_profile(gc.runtime.video_hd_menu_profile);
             g_video_texture_lod = gc.runtime.video_texture_lod;
             g_video_aniso = gc.runtime.video_anisotropic_filtering;
+            g_video_screen_reads_hires = gc.runtime.video_screen_reads_hires ? 1 : 0;
             g_video_accurate_blending = gc.runtime.video_accurate_blending ? 1 : 0;
             g_video_dithering = gc.runtime.video_dithering;
             g_video_pgxp_color_correction = gc.runtime.video_pgxp_color_correction ? 1 : 0;
@@ -24136,6 +24138,8 @@ session_reboot:
     if (const char* e = std::getenv("PSX_TEXTURE_LOD")) g_video_texture_lod = std::atoi(e);
     if (const char* e = std::getenv("PSX_ANISO")) g_video_aniso = std::atoi(e);
     gl_renderer_set_texture_lod(g_video_texture_lod, g_video_aniso);
+    if (const char* e = std::getenv("PSX_SCREEN_READS_HIRES")) g_video_screen_reads_hires = (*e && *e != '0');
+    gl_renderer_set_screen_reads_hires(g_video_screen_reads_hires);
     if (const char* e = std::getenv("PSX_ACCURATE_BLENDING")) g_video_accurate_blending = (*e && *e != '0');
     gl_renderer_set_accurate_blending(g_video_accurate_blending);
     gl_renderer_set_dithering(g_video_dithering);
