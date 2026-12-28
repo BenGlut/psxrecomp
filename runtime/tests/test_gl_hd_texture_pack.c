@@ -983,11 +983,18 @@ static void several_uploads_scene(const char* root) {
      * (Nine times the same strip would be one repeated texture.) */
     gr_vram_transfer_in(0,300,16,1,palette);
     const int stack[4]={0,0,15,17};uint64_t first_key=0;GpuHdTextureDiag before,after;
+    gpu_hd_textures_get_diag(&before);
     for(int set=0;set<=300;++set) {
         for(int n=0;n<9;++n) gr_vram_transfer_in(512,n*2,4,2,strip[(set%300+1)>>n&1]);
         if(set==300) break;
         check(several_ready(8u,300,stack,&image),"a stack of strips is replaced");
-        if(!set) { first_key=image.cache_key;gr_draw_textured_rect(0,32,16,18,0,0,0,300,8u);capture(); }
+        if(!set) {
+            /* An error of an earlier call is not the upload's own. */
+            first_key=image.cache_key;glEnable(0xffff);gr_draw_textured_rect(0,32,16,18,0,0,0,300,8u);capture();
+            gpu_hd_textures_get_diag(&after);
+            check(after.gl_uploads==before.gl_uploads+1&&after.applied_draws==before.applied_draws+2,
+                  "an old GL error does not throw the upload away: both triangles are in HD");
+        }
         gpu_hd_textures_release_image(&image);
     }
     gpu_hd_textures_get_diag(&before);

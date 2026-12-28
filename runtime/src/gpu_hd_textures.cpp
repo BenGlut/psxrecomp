@@ -45,7 +45,7 @@ struct Composition {
  * its pixels left the small CPU cache: the name of its GL copy, which lives
  * much longer, or that the set can never be put together. Without it a scene
  * whose sets need more than kCompositionBudget decompressed all their parts
- * again at every draw, also to refuse them again (Tekken 3: 74 % of the time). */
+ * again at every draw, also to refuse them again. */
 struct KnownParts {
     uint64_t cache_key = 0;
     bool refused = false;
