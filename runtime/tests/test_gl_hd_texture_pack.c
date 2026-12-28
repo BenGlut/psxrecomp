@@ -978,6 +978,27 @@ static void several_uploads_scene(const char* root) {
         kept+=gpu_hd_textures_acquire_draw(page,0,300,whole,0,0,&image);gpu_hd_textures_release_image(&image);
     }
     check(kept==3,"a line that keeps changing does not cost a picture each time");
+    /* More sets of parts than the CPU cache holds: a set drawn once is still
+     * known by its GL copy, and its parts are not decompressed again.
+     * (Nine times the same strip would be one repeated texture.) */
+    gr_vram_transfer_in(0,300,16,1,palette);
+    const int stack[4]={0,0,15,17};uint64_t first_key=0;GpuHdTextureDiag before,after;
+    for(int set=0;set<=300;++set) {
+        for(int n=0;n<9;++n) gr_vram_transfer_in(512,n*2,4,2,strip[(set%300+1)>>n&1]);
+        if(set==300) break;
+        check(several_ready(8u,300,stack,&image),"a stack of strips is replaced");
+        if(!set) { first_key=image.cache_key;gr_draw_textured_rect(0,32,16,18,0,0,0,300,8u);capture(); }
+        gpu_hd_textures_release_image(&image);
+    }
+    gpu_hd_textures_get_diag(&before);
+    check(gpu_hd_textures_acquire_gl_draw(8u,0,300,stack,0,0,&image)&&!image.rgba&&image.cache_key==first_key&&
+          image.width==64&&image.height==72&&image.source_width==16&&image.source_height==18&&image.alpha_mode==5,
+          "a set that left the CPU cache is drawn from its GL copy");
+    gpu_hd_textures_release_image(&image);gpu_hd_textures_get_diag(&after);
+    check(after.composition_builds==before.composition_builds,"it is not put together again");
+    check(gpu_hd_textures_acquire_draw(8u,0,300,stack,0,0,&image)&&image.rgba&&image.rgba[0]==10&&image.rgba[8*64*4]==9&&image.cache_key==first_key,
+          "a caller that needs the pixels gets them under the same name");
+    gpu_hd_textures_release_image(&image);
     /* A pack whose artwork gives the blend class keeps that over several uploads. */
     char path[2304];snprintf(path,sizeof path,"%s/demo-texture-replacements/Hashes.ini",dir);
     FILE* f=fopen(path,"w");check(f!=NULL,"several uploads: blend line opens");
