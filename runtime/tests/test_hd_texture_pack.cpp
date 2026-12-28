@@ -9,12 +9,24 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <new>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
+
+/* This thread's heap allocations while counting (the decode workers have their own). */
+thread_local bool g_counting = false;
+thread_local std::size_t g_allocations = 0;
+void* operator new(std::size_t size) {
+    if (g_counting) ++g_allocations;
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -210,6 +222,23 @@ HdTextureDrawQuery query4(const std::vector<uint16_t>& vram,
     query.vram = vram.data();
     query.vram_word_count = vram.size();
     return query;
+}
+
+/* Under HD authority every native primitive invalidates, almost always on a
+ * frame buffer lying between the uploads: that must cost no allocation. */
+void test_invalidate_beside_uploads_allocates_nothing() {
+    Fixture f;
+    auto* pack=open_pack(f.root); if(!pack)return;
+    hd_texture_pack_track_upload(pack,10,20,8,4,f.upload_words.data(),f.upload_words.size(),nullptr);
+    hd_texture_pack_track_upload(pack,600,300,8,4,f.upload_words.data(),f.upload_words.size(),nullptr);
+    g_allocations = 0; g_counting = true;
+    for (int i = 0; i < 100; ++i) {
+        hd_texture_pack_invalidate(pack,300,100,64,32);   /* inside both uploads' union */
+        hd_texture_pack_invalidate(pack,1000,500,40,20);  /* wraps both VRAM edges */
+    }
+    g_counting = false;
+    check(g_allocations==0,"a write beside every upload allocates nothing");
+    hd_texture_pack_destroy(pack);
 }
 
 void test_indexed_palette_fallback() {
@@ -973,6 +1002,7 @@ void test_bounded_preload(Fixture& fixture) {
 
 int main() {
     test_crc_exact_little_endian();
+    test_invalidate_beside_uploads_allocates_nothing();
     test_indexed_palette_fallback();
     test_displayed_area();
     Fixture fixture;
