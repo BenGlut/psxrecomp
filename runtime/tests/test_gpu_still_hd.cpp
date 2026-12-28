@@ -245,6 +245,23 @@ int main() {
         }
     gpu_still_hd_origin(0);
 
+    // A save state: the newest picture goes with it, and a new process that loads
+    // it shows that view in HD before the game decodes anything.
+    const uint32_t bytes = gpu_still_hd_state_bytes();
+    check(bytes == 8u + W * H * 3u, "the state holds the newest picture");
+    std::vector<uint8_t> state(bytes);
+    gpu_still_hd_state_write(state.data());
+    gpu_still_hd_shutdown();
+    check(gpu_still_hd_init(), "the pack loads again");
+    check(gpu_still_hd_state_bytes() == 0u, "no picture yet, nothing to save");
+    gpu_still_hd_state_read(state.data(), bytes - 1u);
+    check(gpu_still_hd_state_bytes() == 0u, "a cut record is ignored");
+    gpu_still_hd_state_read(state.data(), bytes);
+    gpu_still_hd_flush();
+    f = frame(a, a, 0);
+    check(gpu_still_hd_compose(f.data(), FW, FH, &out), "the loaded view is shown");
+    check_output(f, out, a, nullptr, "after a state load");
+
     gpu_still_hd_shutdown();
     fs::remove_all(root);
     if (failures) { std::cerr << failures << " wrong dots of " << checked << '\n'; return 1; }

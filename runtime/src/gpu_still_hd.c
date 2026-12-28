@@ -257,6 +257,30 @@ void gpu_still_hd_flush(void) {
     SDL_UnlockMutex(s_mutex);
 }
 
+/* Under the lock: the entry's slot, now the newest. `fresh` when its original
+ * dots are still to be filled (the worker waits for the signal). */
+static Slot *take_slot(int entry, int *fresh) {
+    const StillHdEntry *e = &s_entries[entry];
+    Slot *slot = NULL;
+    *fresh = 0;
+    for (int i = 0; i < STILL_SLOTS; i++)
+        if (s_slots[i].entry == entry) slot = &s_slots[i];
+    if (!slot) {
+        slot = &s_slots[0];
+        for (int i = 1; i < STILL_SLOTS; i++)
+            if (s_slots[i].used < slot->used) slot = &s_slots[i];
+        free(slot->hd);
+        free(slot->original);
+        slot->hd = NULL;
+        slot->original = (uint32_t *)malloc((size_t)e->w * e->h * sizeof *slot->original);
+        slot->entry = slot->original ? entry : -1;
+        slot->state = slot->original ? SLOT_WANTED : SLOT_EMPTY;
+        *fresh = 1;
+    }
+    slot->used = ++s_clock;
+    return slot;
+}
+
 void gpu_still_hd_decoded(const uint16_t *input, uint32_t halfwords,
                           const uint8_t *output, uint32_t bytes) {
     if (!s_enabled || !input || !output || !halfwords) return;
@@ -275,31 +299,74 @@ void gpu_still_hd_decoded(const uint16_t *input, uint32_t halfwords,
 
     SDL_LockMutex(s_mutex);
     s_known++;
-    Slot *slot = NULL;
-    for (int i = 0; i < STILL_SLOTS; i++)
-        if (s_slots[i].entry == entry) slot = &s_slots[i];
-    if (!slot) {
-        slot = &s_slots[0];
-        for (int i = 1; i < STILL_SLOTS; i++)
-            if (s_slots[i].used < slot->used) slot = &s_slots[i];
-        free(slot->hd);
-        free(slot->original);
-        slot->hd = NULL;
-        slot->original = (uint32_t *)malloc((size_t)e->w * e->h * sizeof *slot->original);
-        slot->entry = slot->original ? entry : -1;
-        slot->state = slot->original ? SLOT_WANTED : SLOT_EMPTY;
-        if (slot->original) {
-            for (uint32_t y = 0; y < e->h; y++)
-                for (uint32_t x = 0; x < e->w; x++) {
-                    const uint8_t *p = output + (size_t)((x / 16u) * rows + y / 16u) * 768u +
-                                       ((y % 16u) * 16u + x % 16u) * 3u;
-                    slot->original[y * e->w + x] =
-                        0xFF000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
-                }
-            SDL_CondSignal(s_wake);
-        }
+    int fresh;
+    Slot *slot = take_slot(entry, &fresh);
+    if (fresh && slot->original) {
+        for (uint32_t y = 0; y < e->h; y++)
+            for (uint32_t x = 0; x < e->w; x++) {
+                const uint8_t *p = output + (size_t)((x / 16u) * rows + y / 16u) * 768u +
+                                   ((y % 16u) * 16u + x % 16u) * 3u;
+                slot->original[y * e->w + x] =
+                    0xFF000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+            }
+        SDL_CondSignal(s_wake);
     }
-    slot->used = ++s_clock;
+    s_generation++;
+    SDL_UnlockMutex(s_mutex);
+}
+
+static const Slot *newest_slot(void) {
+    const Slot *best = NULL;
+    for (int i = 0; i < STILL_SLOTS; i++)
+        if (s_slots[i].entry >= 0 && s_slots[i].original && (!best || s_slots[i].used > best->used))
+            best = &s_slots[i];
+    return best;
+}
+
+static void put32(uint8_t *p, uint32_t v) {
+    for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
+}
+static uint32_t get32(const uint8_t *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* The state's picture: crc, halfwords, then w * h dots of 3 bytes. */
+uint32_t gpu_still_hd_state_bytes(void) {
+    if (!s_enabled) return 0;
+    SDL_LockMutex(s_mutex);
+    const Slot *slot = newest_slot();
+    const uint32_t n = slot ? 8u + (uint32_t)s_entries[slot->entry].w * s_entries[slot->entry].h * 3u : 0u;
+    SDL_UnlockMutex(s_mutex);
+    return n;
+}
+
+void gpu_still_hd_state_write(uint8_t *out) {
+    if (!s_enabled || !out) return;
+    SDL_LockMutex(s_mutex);
+    const Slot *slot = newest_slot();
+    if (slot) {
+        const StillHdEntry *e = &s_entries[slot->entry];
+        put32(out, e->crc);
+        put32(out + 4, e->halfwords);
+        for (size_t i = 0; i < (size_t)e->w * e->h; i++)
+            for (int k = 0; k < 3; k++) out[8 + i * 3 + k] = (uint8_t)(slot->original[i] >> (16 - 8 * k));
+    }
+    SDL_UnlockMutex(s_mutex);
+}
+
+void gpu_still_hd_state_read(const uint8_t *data, uint32_t len) {
+    if (!s_enabled || !data || len < 8u) return;
+    const int entry = find_entry(get32(data), get32(data + 4));
+    if (entry < 0 || len != 8u + (uint32_t)s_entries[entry].w * s_entries[entry].h * 3u) return;
+    SDL_LockMutex(s_mutex);
+    int fresh;
+    Slot *slot = take_slot(entry, &fresh);
+    if (fresh && slot->original) {
+        for (size_t i = 0; i < (size_t)s_entries[entry].w * s_entries[entry].h; i++)
+            slot->original[i] = 0xFF000000u | (uint32_t)data[8 + i * 3] << 16 |
+                                (uint32_t)data[9 + i * 3] << 8 | data[10 + i * 3];
+        SDL_CondSignal(s_wake);
+    }
     s_generation++;
     SDL_UnlockMutex(s_mutex);
 }

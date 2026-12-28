@@ -24686,7 +24686,11 @@ session_reboot:
         gl_renderer_set_bloom(g_video_bloom);
         gl_renderer_set_post_shader(g_video_post_shader.c_str());
         g_gl_active = gl_renderer_init_context(s_headless_gl_window) != 0;
-        if (g_gl_active && gpu_still_hd_init()) mdec_set_picture_hook(gpu_still_hd_decoded);
+        if (g_gl_active && gpu_still_hd_init()) {
+            mdec_set_picture_hook(gpu_still_hd_decoded);
+            boot_state_set_picture_section(gpu_still_hd_state_bytes, gpu_still_hd_state_write,
+                                           gpu_still_hd_state_read);
+        }
         if (!g_gl_active || gr_backend() != GR_BACKEND_OPENGL ||
             !(SDL_GetWindowFlags(s_headless_gl_window) & SDL_WINDOW_HIDDEN)) {
             std::fprintf(stderr, "psxrecomp: hidden OpenGL validation unavailable; refusing fallback\n");
@@ -24940,7 +24944,11 @@ session_reboot:
         gl_renderer_set_post_shader(g_video_post_shader.c_str());
         g_gl_active = (gl_renderer_init_context(sdl_window) != 0);
         /* A still-picture pack: watch the MDEC for the pictures it replaces. */
-        if (g_gl_active && gpu_still_hd_init()) mdec_set_picture_hook(gpu_still_hd_decoded);
+        if (g_gl_active && gpu_still_hd_init()) {
+            mdec_set_picture_hook(gpu_still_hd_decoded);
+            boot_state_set_picture_section(gpu_still_hd_state_bytes, gpu_still_hd_state_write,
+                                           gpu_still_hd_state_read);
+        }
         dynres_setup();
         psx_video_current(&g_video_boot);  /* boot snapshot for restart-only rows */
         recomp_overlay_setup(argv[0], s_picker_game_name, disc_path_str,
