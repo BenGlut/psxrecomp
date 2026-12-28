@@ -55,6 +55,13 @@ class FloorCut(unittest.TestCase):
         body = body_with(BNE, size=FLOOR - BASE + 4)
         self.assertEqual(eg.floor_cut(body, BASE, FLOOR), FLOOR)
 
+    def test_zero_part_above_floor_is_left_out(self):
+        head = body_with(ADDIU)[:FLOOR - BASE]
+        self.assertEqual(eg.image_spans(head + bytes(0x2000), BASE, FLOOR), [(BASE, FLOOR)])
+        self.assertEqual(eg.image_spans(body_with(ADDIU), BASE, FLOOR),
+                         [(BASE, FLOOR), (FLOOR, BASE + len(body_with(ADDIU)))])
+        self.assertEqual(eg.image_spans(head, BASE, FLOOR), [(BASE, FLOOR)])
+
 
 if __name__ == '__main__':
     unittest.main()

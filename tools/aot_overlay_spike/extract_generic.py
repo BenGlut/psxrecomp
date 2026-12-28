@@ -668,6 +668,19 @@ def floor_cut(body, base, floor):
         return floor + 4
     return floor
 
+def image_spans(body, base, floor):
+    """The records of a PS-X EXE body: split at the boot text floor, without the
+    part that is only zero bytes.
+
+    t_size may count the program's zeroed memory. A part that holds nothing but
+    zeros has no function, so no shard can be built or audited for it: it is left
+    out. ``base`` and ``floor`` are physical addresses.
+    """
+    end = base + len(body)
+    cut = floor_cut(body, base, floor)
+    spans = [(base, cut), (cut, end)] if cut else [(base, end)]
+    return [(lo, hi) for lo, hi in spans if any(body[lo - base:hi - base])]
+
 def make_psx_exe(body, load_addr, entry_pc):
     """Wrap positioned bytes for normal-mode discovery only.
 
@@ -1106,11 +1119,7 @@ def main():
                     body,t_addr,seeds_all,entry_pc)
             # split body into floor-clamped window regions
             base=t_addr & 0x1FFFFFFF
-            end=base+len(body)
-            cut = floor_cut(body, base, floor_page)
-            spans=[(base, cut)] if cut else [(base,end)]
-            if cut: spans.append((cut,end))
-            for lo,hi in spans:
+            for lo,hi in image_spans(body, base, floor_page):
                 seg=body[lo-base:hi-base]
                 va=0x80000000|lo
                 sd=[x for x in seeds_all if lo<=(x&0x1FFFFFFF)<hi]
