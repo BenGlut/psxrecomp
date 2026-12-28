@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <memory>
 #include <new>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,16 @@ struct Composition {
     uint64_t cache_key = 0, last_use = 0;
     uint64_t ready_mask = 0;
 };
+/* What is known of a set of parts put together once (acquire_several), after
+ * its pixels left the small CPU cache: the name of its GL copy, which lives
+ * much longer, or that the set can never be put together. Without it a scene
+ * whose sets need more than kCompositionBudget decompressed all their parts
+ * again at every draw, also to refuse them again (Tekken 3: 74 % of the time). */
+struct KnownParts {
+    uint64_t cache_key = 0;
+    bool refused = false;
+};
+constexpr size_t kKnownPartsCount = 8192;
 const uint16_t* native_vram = nullptr;
 
 /* VRAM rectangles that held a texture the pack replaces, so that it can be
@@ -139,6 +150,7 @@ struct Session {
     std::vector<std::shared_ptr<Composition>> compositions;
     size_t composition_bytes = 0;
     uint64_t composition_clock = 0;
+    std::map<std::vector<uint64_t>, KnownParts> known_parts;
     std::string dump_error;
     std::deque<std::string> diagnostics;
     /* CRC-32 packs only. VRAM copies have a list of their own: a game that
@@ -812,7 +824,8 @@ static int lease_beetle(const HdTextureMatch& match, GpuHdTextureImage* image,
  * once, whole, so that every draw over the same uploads uses the same result.
  * All of them have the same whole scale, or the draw stays native. */
 static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart* parts, size_t count,
-                           bool bare_last_line, GpuHdTextureImage* image, Lease& lease) {
+                           bool bare_last_line, GpuHdTextureImage* image, bool allow_gl_cache,
+                           Lease& lease) {
     const unsigned per_word = 4u >> query.depth;
     const bool indexed = parts[0].entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED;
     unsigned x0 = 1024, y0 = 512, x1 = 0, y1 = 0;
@@ -838,6 +851,21 @@ static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart*
             (static_cast<uint64_t>(parts[i].entry.texture_hash) << 32) | parts[i].entry.palette_hash,
             (static_cast<uint64_t>(parts[i].x - x0) << 32) | (parts[i].y - y0)});
     const size_t same_parts = signature.size();
+    KnownParts known;
+    if (const auto it = session->known_parts.find(signature); it != session->known_parts.end()) known = it->second;
+    if (known.refused) return 0;
+    if (allow_gl_cache && known.cache_key && !bare_last_line &&
+        gl_renderer_hd_texture_cached(known.cache_key, generation, &image->width, &image->height)) {
+        ++session->diag.composition_hits;
+        image->stride = image->width * 4u; image->cache_key = known.cache_key;
+        return 1;
+    }
+    const auto remember = [&](const KnownParts& what) {
+        if (session->known_parts.size() >= kKnownPartsCount) session->known_parts.clear();
+        session->known_parts[std::vector<uint64_t>(signature.begin(), signature.begin() + same_parts)] = what;
+    };
+    /* The parts never fit together: their pictures do not change, nor does this. */
+    const auto refuse = [&] { KnownParts no; no.refused = true; remember(no); return 0; };
     if (bare_last_line) {
         signature.push_back(bare - y0);
         signature.push_back(hashed_texture_hash_rect(query.vram, query.vram_word_count, x0, bare, x1 - x0, 1));
@@ -867,12 +895,12 @@ static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart*
                 scale_x = one.beetle.width / w; scale_y = one.beetle.height / h;
                 const uint64_t width = uint64_t{source_width} * scale_x, height = uint64_t{source_height} * scale_y;
                 if (!scale_x || !scale_y || width > kCompositionDimension || height > kCompositionDimension ||
-                    width * height * 4 > kCompositionBudget) return 0;
+                    width * height * 4 > kCompositionBudget) return refuse();
                 result = std::make_shared<Composition>();
                 result->width = static_cast<uint32_t>(width); result->height = static_cast<uint32_t>(height);
                 result->rgba.resize(static_cast<size_t>(width * height * 4));
             }
-            if (one.beetle.width != w * scale_x || one.beetle.height != h * scale_y) return 0;
+            if (one.beetle.width != w * scale_x || one.beetle.height != h * scale_y) return refuse();
             const size_t left = size_t{part.x - x0} * per_word * scale_x, top = size_t{part.y - y0} * scale_y;
             for (size_t row = 0; row < one.beetle.height; ++row)
                 std::memcpy(result->rgba.data() + ((top + row) * result->width + left) * 4,
@@ -906,12 +934,16 @@ static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart*
                                                        u * scale_x + x) * 4, pixel, 4);
             }
         }
+        /* The same name again after an eviction: its GL copy may still be there. */
+        result->cache_key = known.cache_key ? known.cache_key : (UINT64_C(1) << 63) | ++composition_serial;
+        if (!bare_last_line) {
+            known.cache_key = result->cache_key; remember(known);
+        }
         result->signature = std::move(signature);
         result->ready_mask = UINT64_MAX;
         make_composition_room(result->rgba.size());
         ++session->diag.composition_builds;
         session->diag.composition_pixels += static_cast<uint64_t>(result->width) * result->height;
-        result->cache_key = (UINT64_C(1) << 63) | ++composition_serial;
         result->last_use = ++session->composition_clock;
         session->compositions.push_back(result);
         session->composition_bytes += result->rgba.size();
@@ -935,7 +967,7 @@ static int acquire_beetle(const HdTextureDrawQuery& query, GpuHdTextureImage* im
     ++session->diag.matched_draws;
     if (part_count) {
         try {
-            return acquire_several(query, parts.data(), part_count, bare_last_line != 0, image, *lease);
+            return acquire_several(query, parts.data(), part_count, bare_last_line != 0, image, allow_gl_cache, *lease);
         } catch (const std::exception&) { return 0; }
     }
     if (!lease_beetle(match, image, allow_gl_cache, lease)) return 0;
