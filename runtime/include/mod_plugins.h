@@ -131,6 +131,15 @@ extern uint32_t g_psx_mod_function_entry_hooks;
  * kept, further names are counted in an overflow bucket. Emulation-thread only.
  * TCP: {"cmd":"mod_counters"} lists every counter with its last frame. */
 void psx_mod_counter_add(const char* name, uint32_t delta);
+
+/* A title that draws its own pointer from a PS1 Mouse can follow the
+ * computer's pointer instead: the pointer is not captured and is hidden, its
+ * buttons are the mouse seat's, and the plugin puts the game's pointer where
+ * psx_mod_host_pointer() says. */
+void psx_mod_set_pointer_follow(int on);
+/* The computer's pointer on the game's picture, 0..1 in each axis. Returns 1
+ * once after it moved, 0 otherwise (and while a host menu is open). */
+int psx_mod_host_pointer(float* x, float* y);
 /* Named debug commands for trusted plugins (test benches, tuning): `fn` gets the
  * argument string and writes a short text reply (truncated to `cap`); it runs on
  * the debug-server thread, so it must only touch state it guards itself. Up to 16
