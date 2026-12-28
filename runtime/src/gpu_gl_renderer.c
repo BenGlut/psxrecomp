@@ -6075,6 +6075,7 @@ static void glb_draw_gouraud_triangle(int x0,int y0,uint32_t c0,int x1,int y1,ui
     precise_consumed();
 }
 static void glb_fill_rect(int x,int y,int w,int h,uint16_t c){
+    s_screen_fresh = 0;   /* video memory changes: a screen copy may be old */
     if (pass_refuse_write("fill", x, y, w, h)) return;
     if (s_depth_used) DEPTH_REQUEST_CLEAR(DCLR_FILL);   /* PGXP depth: the image under it is gone */
     if (cpu_raster_required()) {
@@ -6086,6 +6087,7 @@ static void glb_fill_rect(int x,int y,int w,int h,uint16_t c){
     gpu_fill(x,y,w,h,c);
 }
 static void glb_copy_rect(int sx,int sy,int dx,int dy,int w,int h){
+    s_screen_fresh = 0;   /* video memory changes: a screen copy may be old */
     if (pass_refuse_write("copy", dx, dy, w, h)) return;
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
@@ -6156,8 +6158,9 @@ static const int *screen_read_area(int w, int h, int u, int v, uint16_t tp) {
 
 static int make_fbo(GLuint *out_fbo, GLuint color_tex, GLuint stencil_rb);
 
-/* Copy that framebuffer at the surface's scale, once per draw area: a texture
- * of the surface being drawn into cannot be sampled. 0 = keep the native read. */
+/* Copy that framebuffer at the surface's scale, once per draw area and again
+ * after an upload, a fill or a copy: a texture of the surface being drawn into
+ * cannot be sampled. 0 = keep the native read. */
 static int screen_read_copy(const int *a) {
     if (s_screen_fresh && !memcmp(s_screen_area, a, sizeof(s_screen_area))) return 1;
     flush_flat_batch(); flush_tex_batch(); hiw_flush_queue(); flush_cpu_upload();
@@ -6376,6 +6379,7 @@ static void depth24_upload_policy(void) {
 }
 
 static void glb_vram_write(int x,int y,uint16_t px){
+    s_screen_fresh = 0;   /* video memory changes: a screen copy may be old */
     if (pass_refuse_write("poke", x & (VRAM_W-1), y & (VRAM_H-1), 1, 1)) return;
     depth24_upload_policy();
     sw_vram_write(x,y,px);
@@ -6385,6 +6389,7 @@ static void glb_vram_write(int x,int y,uint16_t px){
 }
 static uint16_t glb_vram_read(int x,int y){ depth24_upload_policy(); ensure_cpu(); return sw_vram_read(x,y); }
 static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
+    s_screen_fresh = 0;   /* video memory changes: a screen copy may be old */
     if (pass_refuse_write("upload", x, y, w, h)) return;
     depth24_upload_policy();
     sw_vram_transfer_in(x,y,w,h,d);

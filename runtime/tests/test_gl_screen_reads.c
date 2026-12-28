@@ -6,7 +6,8 @@
  *  - on, the copy keeps every pixel of the internal-resolution picture, the
  *    native video memory is bit-identical, and texels past the edge of that
  *    framebuffer still come from video memory;
- *  - a sprite that reads an ordinary texture page is untouched;
+ *  - a fill, an upload or a copy into that framebuffer between two sprites of
+ *    one draw area is seen by the second sprite;
  *  - back off restores the exact image.
  * Original source-owned scene; no retail payload. */
 #define main rt_fixture_main
@@ -71,6 +72,33 @@ static int differing(const uint32_t *a, const uint32_t *b) {
     return n;
 }
 
+/* One sprite reads the framebuffer, `change` then rewrites the 32 x 32 it
+ * read, a second sprite reads it again in the same draw area: the second copy
+ * must be the new colour everywhere. */
+static void changed_between(void (*change)(void), uint32_t want, const char *label) {
+    gr_set_draw_area(0, 0, 319, BUF_H - 1);
+    gr_set_color_modulation(128, 128, 128, 1);
+    gr_draw_textured_rect(0, 0, 32, 32, 0, 0, 0, 0, 0x0110);
+    change();
+    gr_draw_textured_rect(64, 0, 32, 32, 0, 0, 0, 0, 0x0110);
+    gl_renderer_render_thread_frame_boundary();
+    read_picture(0, tmp);
+    int bad = 0;
+    for (int y = 0; y < 32 * S; y++)
+        for (int x = 64 * S; x < 96 * S; x++) bad += (tmp[(size_t)y * 320 * S + x] & 0xF8F8F8u) != want;
+    check(bad == 0, label);
+}
+static void change_fill(void) { gr_fill_rect(0, 256, 32, 32, 0x03e0); }
+static void change_upload(void) {
+    static uint16_t blue[32 * 32];
+    for (int i = 0; i < 32 * 32; i++) blue[i] = 0x7c00;
+    cpu_upload(0, 256, 32, 32, blue);
+}
+static void change_copy(void) {
+    gr_fill_rect(640, 0, 32, 32, 0x7fff);
+    gr_copy_rect(640, 0, 0, 256, 32, 32);
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -99,6 +127,9 @@ int main(void) {
     check(gl_renderer_render_thread_start(2) == 1, "render thread started");
     blur_frame(tmp, nat_tmp);
     check(differing(tmp, on) == 0, "render thread gives the same pixels");
+    changed_between(change_fill, 0x00F800u, "a fill into the framebuffer is seen");
+    changed_between(change_upload, 0x0000F8u, "an upload into the framebuffer is seen");
+    changed_between(change_copy, 0xF8F8F8u, "a copy into the framebuffer is seen");
     gl_renderer_set_screen_reads_hires(0);
     blur_frame(tmp, nat_tmp);
     check(differing(tmp, off) == 0, "back off restores the exact image");
