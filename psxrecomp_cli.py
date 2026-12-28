@@ -1436,6 +1436,7 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
         marker=marker,
         disc_matched_known=disc_matched_known_digests(identity, prep, args),
         progress=progress,
+        prep=prep,
         force=bool(getattr(args, "force_aot_static", False)),
         skip=bool(getattr(args, "no_aot_static", False)),
     )
@@ -1483,13 +1484,24 @@ def generated_game_is_cps(marker: Path) -> bool:
 
 
 def aot_disc_cue(
-    project_root: Path, game: dict[str, Any], working_disc: Path
+    project_root: Path,
+    game: dict[str, Any],
+    working_disc: Path,
+    prep: Optional[dict[str, Any]] = None,
 ) -> Optional[Path]:
-    """The cue/bin the AOT pipeline reads raw sectors from, or None."""
+    """The cue/bin the AOT pipeline reads raw sectors from, or None.
+
+    A first Generate from a .chd or a .bin normalizes the dump into
+    [prepare_disc] out_dir/cue_name and works on that copy. The next one finds
+    the prepared program and keeps the player's own file as working disc, so
+    the copy of the first is looked for by name."""
     if working_disc.suffix.lower() == ".cue" and working_disc.is_file():
         return working_disc
-    configured = str(game.get("disc") or "").strip()
-    if configured:
+    prep = prep or {}
+    names = [str(game.get("disc") or "").strip()]
+    if prep.get("cue_name"):
+        names.append(str(Path(str(prep.get("out_dir") or "bpe")) / str(prep["cue_name"])))
+    for configured in filter(None, names):
         cand = Path(configured).expanduser()
         if not cand.is_absolute():
             cand = project_root / cand
@@ -1514,6 +1526,7 @@ def run_aot_static(
     marker: Path,
     disc_matched_known: bool,
     progress: ProgressReporter,
+    prep: Optional[dict[str, Any]] = None,
     force: bool = False,
     skip: bool = False,
 ) -> Optional[str]:
@@ -1568,12 +1581,12 @@ def run_aot_static(
     if not pipeline.is_file():
         progress.error(f"missing {pipeline}; the framework checkout is incomplete", code=EXIT_ERROR)
         return None
-    cue = aot_disc_cue(project_root, game, working_disc)
+    cue = aot_disc_cue(project_root, game, working_disc, prep)
     if cue is None:
         progress.error(
             "the static overlay shard is built from the disc's raw sectors and needs "
-            f"it as a cue/bin; {working_disc.name} is not one and game.toml's "
-            "[game].disc names no existing cue. Re-run generate with --force-prepare "
+            f"it as a cue/bin; {working_disc.name} is not one, and neither game.toml's "
+            "[game].disc nor [prepare_disc] names an existing cue. Re-run generate with --force-prepare "
             "to normalize the dump.",
             code=EXIT_ERROR,
         )
