@@ -54,6 +54,9 @@ static int s_call_hle_on     = 0;   /* service kernel calls in HLE */
 static int s_boot_skip_on    = 0;   /* one-shot shell intercept */
 static int s_shell_skipped   = 0;   /* boot skip already fired */
 static int s_null_guard_on   = 0;   /* refuse retail-refused libc writes */
+static int s_heap_wanted     = 0;   /* [runtime] bios_heap = "retail" */
+static int s_heap_on         = 0;   /* ... and the image is OpenBIOS */
+static uint32_t s_heap       = 0;   /* guest address of the heap's descriptor */
 
 /* Per-image anchors come from the LINKED recompiled BIOS itself
  * (psx_bios_image, emitted into <stem>_dispatch.c from the BIOS profile's
@@ -323,6 +326,130 @@ static int hle_refused_libc_write(CPUState* cpu, uint32_t fn)
     return 1;
 }
 
+/* ── the retail kernel's heap ────────────────────────────────────────────── */
+
+/* The retail A0 heap (PSX-SPX, "BIOS Memory Allocation"): each block is one
+ * header word, the payload size with bit 0 set while free, then the payload;
+ * blocks follow one another; malloc takes the first free block that fits and
+ * joins free neighbours on its way. OpenBIOS's blocks cost more, so a game that
+ * fills its RAM with small blocks runs past 2 MiB, into the mirror of the
+ * kernel (measured: 540 blocks, over by a few hundred bytes).
+ *
+ * All state is in guest RAM, so save states carry it: four words in front of
+ * the first block, found again by their marks after a state is loaded. */
+#define HEAP_MARK0 0x52484550u      /* "PEHR" */
+#define HEAP_MARK1 0x31304C41u      /* "AL01" */
+#define HEAP_HEAD  16u              /* mark, mark, own address, end */
+#define HEAP_FREE  1u
+
+static int heap_is_at(CPUState* cpu, uint32_t at)
+{
+    return cpu->read_word(at) == HEAP_MARK0 && cpu->read_word(at + 4u) == HEAP_MARK1 &&
+           cpu->read_word(at + 8u) == at;
+}
+
+static int heap_find(CPUState* cpu)
+{
+    uint32_t a;
+    if (s_heap && heap_is_at(cpu, s_heap)) return 1;
+    for (a = 0x80010000u; a < 0x80200000u - HEAP_HEAD; a += 4u)
+        if (heap_is_at(cpu, a)) { s_heap = a; return 1; }
+    return 0;
+}
+
+static void heap_init(CPUState* cpu, uint32_t addr, uint32_t size)
+{
+    const uint32_t base = (addr + 3u) & ~3u;
+    const uint32_t end = (addr + size) & ~3u;
+    if (s_heap && heap_is_at(cpu, s_heap)) cpu->write_word(s_heap, 0u);
+    s_heap = 0u;
+    if (end <= base || end - base < HEAP_HEAD + 8u) return;
+    s_heap = base;
+    cpu->write_word(base, HEAP_MARK0);
+    cpu->write_word(base + 4u, HEAP_MARK1);
+    cpu->write_word(base + 8u, base);
+    cpu->write_word(base + 12u, end);
+    cpu->write_word(base + HEAP_HEAD, (end - base - HEAP_HEAD - 4u) | HEAP_FREE);
+}
+
+static uint32_t heap_alloc(CPUState* cpu, uint32_t size)
+{
+    uint32_t end, at, visited = 0u;
+    if (!heap_find(cpu) || size > 0x7FFFFFF0u) return 0u;
+    size = size ? (size + 3u) & ~3u : 4u;
+    end = cpu->read_word(s_heap + 12u);
+    for (at = s_heap + HEAP_HEAD; at < end; ) {
+        uint32_t head = cpu->read_word(at), len = head & ~3u;
+        ++visited;
+        if (head & HEAP_FREE) {
+            uint32_t next = at + 4u + len;
+            while (next < end) {
+                const uint32_t nh = cpu->read_word(next);
+                if (!(nh & HEAP_FREE)) break;
+                len += 4u + (nh & ~3u);
+                next = at + 4u + len;
+                ++visited;
+            }
+            if (len >= size) {
+                if (len - size >= 8u) {
+                    cpu->write_word(at, size);
+                    cpu->write_word(at + 4u + size, (len - size - 4u) | HEAP_FREE);
+                } else {
+                    cpu->write_word(at, len);
+                }
+                psx_cpu_charge(60u + 8u * visited);
+                return at + 4u;
+            }
+            cpu->write_word(at, len | HEAP_FREE);
+        }
+        at += 4u + len;
+    }
+    psx_cpu_charge(60u + 8u * visited);
+    return 0u;
+}
+
+static void heap_free(CPUState* cpu, uint32_t ptr)
+{
+    if (!ptr || !heap_find(cpu)) return;
+    cpu->write_word(ptr - 4u, cpu->read_word(ptr - 4u) | HEAP_FREE);
+    psx_cpu_charge(20u);
+}
+
+/* 1 iff the call was one of the heap routines and has been done. */
+static int hle_retail_heap(CPUState* cpu, uint32_t fn)
+{
+    const uint32_t a0 = cpu->gpr[4], a1 = cpu->gpr[5];
+    uint32_t target, v0 = 0u, i;
+    if (fn != 0x33u && fn != 0x34u && fn != 0x37u && fn != 0x38u && fn != 0x39u) return 0;
+    if (!fntrace_is_game_started()) return 0;
+    /* A routine the guest installed in the table stays the guest's. */
+    target = cpu->read_word(0xA0000200u + fn * 4u) & 0x1FFFFFFFu;
+    if (target >= 0x00010000u && (target & 0x1FF80000u) != 0x1FC00000u) return 0;
+    switch (fn) {
+    case 0x39u: heap_init(cpu, a0, a1); break;
+    case 0x33u: v0 = heap_alloc(cpu, a0); break;
+    case 0x34u: heap_free(cpu, a0); break;
+    case 0x37u: /* calloc(count, size) */
+        if (a1 && a0 > 0x7FFFFFF0u / a1) break;
+        v0 = heap_alloc(cpu, a0 * a1);
+        if (v0) for (i = 0u; i < a0 * a1; i++) cpu->write_byte(v0 + i, 0u);
+        break;
+    default: /* realloc(ptr, size) */
+        if (!a0) { v0 = heap_alloc(cpu, a1); break; }
+        if (!a1) { heap_free(cpu, a0); break; }
+        v0 = heap_alloc(cpu, a1);
+        if (v0) {
+            const uint32_t old = cpu->read_word(a0 - 4u) & ~3u;
+            const uint32_t n = old < a1 ? old : a1;
+            for (i = 0u; i < n; i++) cpu->write_byte(v0 + i, cpu->read_byte(a0 + i));
+            heap_free(cpu, a0);
+        }
+        break;
+    }
+    cpu->gpr[2] = v0;
+    return 1;
+}
+
 /* ── boot shell-skip ─────────────────────────────────────────────────────── */
 
 static int hle_boot_shell_skip(CPUState* cpu)
@@ -357,6 +484,10 @@ static int bios_hle_dispatch(struct CPUState* cpu, uint32_t phys)
     }
     if (phys == 0xA0u && s_null_guard_on &&
         hle_refused_libc_write(cpu, cpu->gpr[9])) {
+        hle_record(0xA0u, cpu->gpr[9], cpu, cpu->gpr[2], PSX_HLE_ROUTE_HLE);
+        return 1;
+    }
+    if (phys == 0xA0u && s_heap_on && hle_retail_heap(cpu, cpu->gpr[9])) {
         hle_record(0xA0u, cpu->gpr[9], cpu, cpu->gpr[2], PSX_HLE_ROUTE_HLE);
         return 1;
     }
@@ -402,10 +533,14 @@ void psx_bios_hle_configure(int call_hle, int boot_skip)
      * itself, so only OpenBIOS needs it. */
     s_null_guard_on = psx_bios_image.image_id != NULL &&
                       strcmp(psx_bios_image.image_id, "OPENBIOS") == 0;
+    s_heap_on = s_heap_wanted && s_null_guard_on;   /* retail has its own */
+    s_heap = 0u;
     g_psx_bios_hle_hook =
         (s_call_hle_on || s_boot_skip_on || s_null_guard_on)
             ? &bios_hle_dispatch : NULL;
 }
+
+void psx_bios_hle_set_retail_heap(int on) { s_heap_wanted = on ? 1 : 0; }
 
 int psx_bios_hle_enabled(void)           { return s_call_hle_on; }
 int psx_bios_hle_boot_skip_enabled(void) { return s_boot_skip_on; }

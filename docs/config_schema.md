@@ -676,6 +676,13 @@ overlay_region_floor = "0x10000"   # optional: lowest RAM address treated as ove
                                     # eligible. Clamped >= 0x10000; PSX_OVERLAY_REGION_FLOOR overrides.
 ```
 
+`bios_heap = "retail"` (default `"bios"`): `InitHeap`, `malloc`, `free`,
+`calloc` and `realloc` behave as the retail kernel's once the game has started
+(one header word per block, first fit, free neighbours joined). OpenBIOS only;
+a retail image keeps its own. OpenBIOS's blocks cost more, so a title that fills
+its 2 MiB with many small blocks overflows into the mirror of the kernel and
+halts, where the console does not.
+
 `idle_skip` only elides loops with no stores and one interrupt-check edge.
 `idle_skip_store_counters = true` (with `idle_skip`; `PSX_IDLE_SKIP_EXT=0/1`
 overrides it for one run) also elides loops that count a stack timeout down

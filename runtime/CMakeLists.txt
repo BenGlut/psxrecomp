@@ -2356,6 +2356,15 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_compile_definitions(bios_libc_null_guard_test PRIVATE PSX_OVERLAY_DLL_BUILD)
     add_test(NAME bios_libc_null_guard_test COMMAND bios_libc_null_guard_test)
 
+    # [runtime] bios_heap = "retail": the retail kernel's malloc family on
+    # OpenBIOS, through the same hook.
+    add_executable(bios_retail_heap_test
+        tests/test_bios_retail_heap.c
+        src/bios_hle.c)
+    target_include_directories(bios_retail_heap_test PRIVATE include)
+    target_compile_definitions(bios_retail_heap_test PRIVATE PSX_OVERLAY_DLL_BUILD)
+    add_test(NAME bios_retail_heap_test COMMAND bios_retail_heap_test)
+
     # Every func_override failure mode is silent at runtime: a registration
     # that is never consulted, a package override that survives clear-mods
     # (a netplay divergence), a residency guard that corrupts instead of

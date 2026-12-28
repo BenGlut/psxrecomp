@@ -476,6 +476,12 @@ struct RuntimeConfig {
     bool                  has_overlay_region_floor = false;
     uint32_t              overlay_region_floor = 0;
 
+    // bios_heap: "retail" gives the game the retail kernel's malloc family
+    // (4-byte block headers) on OpenBIOS, whose own blocks are bigger. A title
+    // that fills its 2 MiB with many small blocks overflows otherwise. Default
+    // "bios": the image's own routines.
+    bool                  bios_heap_retail = false;
+
     // overlay_native_block: per-game overlay function entries that must stay on
     // the dirty-RAM interpreter even when a matching native DLL exists. Intended
     // for small timing-sensitive setup/task routines while the rest of the
