@@ -599,7 +599,13 @@ extern "C" void gpu_hd_textures_note_gl_cache(int eviction) {
 }
 extern "C" void gpu_hd_textures_bind_vram(const uint16_t* vram) { native_vram = vram; }
 extern "C" void gpu_hd_textures_suppress_dumps(int on) { dumps_suppressed = on != 0; }
-extern "C" void gpu_hd_textures_set_vram(const uint16_t* vram) { native_vram = vram; gpu_hd_textures_reset_tracking(); }
+/* The renderer comes through here at power-on and again at every GPU reset (GP1 00h). A reset leaves video memory as it was, so what was
+ * uploaded to it keeps its identity: games call it after loading (Re-Volt, before each menu and race) and lost every replacement. Only
+ * cleared video memory holds nothing to keep. */
+extern "C" void gpu_hd_textures_set_vram(const uint16_t* vram) {
+    native_vram = vram;
+    if (!vram || std::all_of(vram, vram + kVramWords, [](uint16_t w) { return w == 0; })) gpu_hd_textures_reset_tracking();
+}
 extern "C" void gpu_hd_textures_reset_tracking(void) {
     if (!session) return;
     gl_renderer_clear_hd_texture_cache();
