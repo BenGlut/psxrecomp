@@ -59,6 +59,12 @@ void gpu_still_hd_origin(int rows);
 /* Presenter: a 24-bit frame (0xAARRGGBB, w x h). Returns 1 and fills *out when
  * a known picture is on screen. */
 int gpu_still_hd_compose(const uint32_t *frame, int w, int h, StillHdImage *out);
+/* A save state restores video memory without the words that made it, so it
+ * carries the newest picture: its key and its original dots. 0 bytes without a
+ * pack or before the first picture; a picture the pack lacks is ignored. */
+uint32_t gpu_still_hd_state_bytes(void);
+void gpu_still_hd_state_write(uint8_t *out);
+void gpu_still_hd_state_read(const uint8_t *data, uint32_t len);
 /* Presenter owner, before teardown. The next init reloads the pack. */
 void gpu_still_hd_shutdown(void);
 /* Waits for the pictures asked for so far (tests). */

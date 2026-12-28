@@ -121,6 +121,8 @@ enum {
     BS_SEC_MEMCTRL    = 0x1A, /* 18 u32: memory control, RAM_SIZE, CACHE_CTRL */
     BS_SEC_IRQ_TIMING = 0x1F, /* 64 B: IRQ cooldown, SIO progress and the
                                  deferred thread switch; layout in boot_state.c */
+    BS_SEC_STILLHD = 0x44485453, /* "STHD": the newest picture of gpu_still_hd,
+                            * only with a pack; unknown to other builds, skipped */
     BS_SEC_BUILD = 0x444C4942, /* "BILD", 8 u32: record version, format revision,
                                   enhanced profile, implementation tag, codegen
                                   version, ABI tag, execution cookie, game id.
@@ -255,6 +257,11 @@ int  boot_state_load_any_build(const char* path, uint32_t bios_checksum,
  * kernel, which the interpreter runs when it has no compiled entry. A BIOS
  * address needs an entry that another build may not have. */
 int  boot_state_resume_pc_portable(uint32_t pc);
+/* What a presenter wants a saved state to carry beside the machine: written to
+ * states (not to rewind snapshots) when bytes() is above 0, given back on load. */
+void boot_state_set_picture_section(uint32_t (*bytes)(void), void (*write)(uint8_t *out),
+                                    void (*read)(const uint8_t *data, uint32_t len));
+
 /* Names the executable this build was generated from, for BS_SEC_BUILD: discs
  * of one game can share an entry PC. 0 = unknown. Set it before any save. */
 void boot_state_set_game_id(uint32_t id);

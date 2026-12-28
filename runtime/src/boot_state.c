@@ -732,6 +732,17 @@ static int write_build_section(BsOut* o) {
     return write_section(o, BS_SEC_BUILD, b, sizeof b);
 }
 
+static uint32_t (*s_picture_bytes)(void);
+static void (*s_picture_write)(uint8_t *);
+static void (*s_picture_read)(const uint8_t *, uint32_t);
+
+void boot_state_set_picture_section(uint32_t (*bytes)(void), void (*write)(uint8_t *),
+                                    void (*read)(const uint8_t *, uint32_t)) {
+    s_picture_bytes = bytes;
+    s_picture_write = write;
+    s_picture_read = read;
+}
+
 static int boot_state_save_to(BsOut* o, const CPUState* cpu,
                               uint32_t bios_checksum, uint32_t entry_pc) {
     BootStateHeader h;
@@ -772,6 +783,8 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
                       (psx_guest_cycle_scale_config() != 1u ? 1u : 0u) +
                       (resume ? BS_RESUME_SECTIONS : 0u);
     if (!o->no_zlib) ++h.section_count; /* files, not ring snapshots */
+    const int picture = !o->no_zlib && s_picture_bytes && s_picture_bytes() > 0u;
+    if (picture) ++h.section_count;
 
     /* Measure/write/validate the complete host payload before emitting any
      * section. Failed providers cannot leave a usable partial snapshot. */
@@ -852,6 +865,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
     if (ok) ok = write_module_section(o, BS_SEC_DMA,   dma_snapshot_bytes,   dma_snapshot_write);
     if (ok) ok = write_module_section(o, BS_SEC_SIO,   sio_snapshot_bytes,   sio_snapshot_write);
     if (ok) ok = write_module_section(o, BS_SEC_MDEC,  mdec_snapshot_bytes,  mdec_snapshot_write);
+    if (ok && picture) ok = write_module_section(o, BS_SEC_STILLHD, s_picture_bytes, s_picture_write);
     if (ok) {
         /* I-cache tags: warm loads must replay with the fetch-cost state the
          * live timeline had, or miss cycles differ per peer/retry and IRQ
@@ -1181,6 +1195,9 @@ static int apply_section(uint32_t tag, const uint8_t* p, uint32_t len,
         return sio_snapshot_read(p, len);
     case BS_SEC_MDEC:
         return mdec_snapshot_read(p, len);
+    case BS_SEC_STILLHD:
+        if (s_picture_read) s_picture_read(p, len);
+        return 1;
     case BS_SEC_DIRTY: {
         uint32_t wc;
         uint32_t* words;
