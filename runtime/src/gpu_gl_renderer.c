@@ -3923,6 +3923,14 @@ int gl_renderer_hd_texture_cached(uint64_t key, uint64_t generation,
     if (i < 0) return 0;
     *width = s_hd_gl_cache[i].width; *height = s_hd_gl_cache[i].height; return 1;
 }
+/* A few lines at most: which GL error, and whose it is. */
+static void hd_gl_report(int own, GLenum error, const GpuHdTextureImage* image) {
+    static int told[2];
+    if (told[own]++ >= 4) return;
+    fprintf(stderr, own ? "psxrecomp: HD texture %ux%u refused by the graphics driver (GL error 0x%x)\n"
+                        : "psxrecomp: before the HD texture %ux%u, an earlier GL call left the error 0x%x\n",
+            image->width, image->height, (unsigned)error);
+}
 static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
     int free_slot = -1;
     const int found = hd_gl_find(image->cache_key, image->generation);
@@ -3953,6 +3961,11 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
     /* A newly allocated image cannot affect pending draws, but TextureImage
      * changes GL bindings; their flush always binds its own complete state. */
     HdGlTexture* texture = &s_hd_gl_cache[free_slot];
+    /* glGetError answers for every call since the last question. An error left
+     * by an unrelated call must not throw this upload away: the draw was then
+     * native and the next one decompressed and sent the picture again. */
+    GLenum error = GL_NO_ERROR;
+    for (int i = 0; i < 16 && (error = glGetError()) != GL_NO_ERROR; ++i) hd_gl_report(0, error, image);
     glGenTextures(1, &texture->texture);
     p_glActiveTexture(PSXGL_TEXTURE0 + 2);
     glBindTexture(GL_TEXTURE_2D, texture->texture);
@@ -3969,7 +3982,8 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
                  GL_RGBA, GL_UNSIGNED_BYTE, image->rgba);
     if (p_glGenerateMipmap) p_glGenerateMipmap(GL_TEXTURE_2D);
     p_glActiveTexture(PSXGL_TEXTURE0);
-    if (glGetError() != GL_NO_ERROR) {
+    if ((error = glGetError()) != GL_NO_ERROR) {
+        hd_gl_report(1, error, image);
         glDeleteTextures(1, &texture->texture); texture->texture = 0; return 0;
     }
     texture->key = image->cache_key; texture->generation = image->generation;
