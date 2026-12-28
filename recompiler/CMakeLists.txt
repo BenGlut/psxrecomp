@@ -408,6 +408,8 @@ if(BUILD_TESTING)
     add_executable(host_path_test tests/host_path_test.cpp)
     target_include_directories(host_path_test PRIVATE include)
     add_test(NAME host_path_test COMMAND host_path_test)
+    add_executable(loop_stamp_test tests/loop_stamp_test.cpp)
+    add_test(NAME loop_stamp_test COMMAND loop_stamp_test)
 
     add_test(NAME emitter_directive_line_test
              COMMAND emitter_directive_line_test)

@@ -4,6 +4,7 @@
 
 #include "psx_bios_backend.h"
 #include "psx_bios_known_images.h"
+#include "psxrecomp_loop_stamp.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -4739,7 +4740,6 @@ static void host_update_disc_set(RecompLauncherCPrepareProgressFn on_progress,
 
 /* ---- self-build loop breaker + preflight ------------------------------- */
 
-#define HOST_LAST_GENERATE_SIDECAR ".psxrecomp_last_generate"
 /* A wizard loop iterates in minutes; a recent stamp with sources still
  * missing means "generate worked but nothing gates on its output" — a
  * config skew — not a user who wiped generated/ last week. */
@@ -4797,10 +4797,17 @@ static void list_generated_dispatch(char* out, size_t cap) {
 #endif
 }
 
+/* The stamp of this setup program (psxrecomp_loop_stamp.h). */
+static int host_stamp_path(char* out, size_t cap) {
+    char name[256];
+    psx_loop_stamp_name(g_cfg ? g_cfg->game_toml_relpath : NULL, name,
+                        sizeof(name));
+    return join_path(out, cap, g_project_root, name);
+}
+
 static void host_record_generate_ok(void) {
     char sidecar[1200], line[32];
-    if (!join_path(sidecar, sizeof(sidecar), g_project_root,
-                   HOST_LAST_GENERATE_SIDECAR))
+    if (!host_stamp_path(sidecar, sizeof(sidecar)))
         return;
     snprintf(line, sizeof(line), "%lld", (long long)time(NULL));
     write_line_file(sidecar, line);
@@ -4808,8 +4815,7 @@ static void host_record_generate_ok(void) {
 
 static void host_clear_generate_stamp(void) {
     char sidecar[1200];
-    if (join_path(sidecar, sizeof(sidecar), g_project_root,
-                  HOST_LAST_GENERATE_SIDECAR))
+    if (host_stamp_path(sidecar, sizeof(sidecar)))
         remove(sidecar);
 }
 
@@ -4823,8 +4829,7 @@ static const char* host_loop_breaker_note(void) {
     const char* marker_rel;
     const char* cause;
     int game_missing, bios_missing;
-    if (!join_path(sidecar, sizeof(sidecar), g_project_root,
-                   HOST_LAST_GENERATE_SIDECAR))
+    if (!host_stamp_path(sidecar, sizeof(sidecar)))
         return NULL;
     if (!read_line_file(sidecar, line, sizeof(line)))
         return NULL;
