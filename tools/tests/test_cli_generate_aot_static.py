@@ -142,6 +142,22 @@ class RunAotStaticTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertIn('cue/bin', self.progress.error.call_args.args[0])
 
+    def test_a_second_generate_uses_the_copy_the_first_one_prepared(self):
+        self.profile(static_output='generated/overlays_static.c')
+        prep = {'out_dir': 'disc', 'cue_name': 'My Game.cue'}
+        for name in ('mine.chd', 'mine.bin'):
+            dump = self.root / name
+            dump.write_bytes(b'')
+            self.assertIsNone(self.run_step(working_disc=dump, game={'disc': 'disc/missing.cue'}, prep=prep))
+            self.assertEqual(self.calls, [])
+        prepared = self.root / 'disc' / 'My Game.cue'
+        prepared.write_text('FILE "My Game.bin" BINARY\n')
+        for name in ('mine.chd', 'mine.bin'):
+            self.calls.clear()
+            self.assertEqual(self.run_step(working_disc=self.root / name, game={'disc': 'disc/missing.cue'}, prep=prep), 'built')
+            cmd = self.command()
+            self.assertEqual(Path(cmd[cmd.index('--disc') + 1]), prepared.resolve())
+
     def test_pipeline_failure_is_an_error_that_keeps_the_evidence(self):
         self.profile(static_output='generated/overlays_static.c')
         lines = ['Static AOT compilation failed; see x.log',
