@@ -1268,13 +1268,14 @@ void hd_texture_pack_invalidate(HdTexturePack* pack,
      * line copy or fill may cut hundreds a frame. */
     if (pack->upload_bounds_stale && ++pack->stale_invalidations >= 64)
         upload_bounds_compute(pack);
-    const std::vector<Rect> cuts = physical_rects(x, y, width_words, height);
-    std::vector<uint64_t> candidate_serials;
-    upload_index_collect(pack, cuts, &candidate_serials);
-    for (const uint64_t serial : candidate_serials) {
+    /* Under HD authority this runs for every native primitive, almost always
+     * beside every upload: neither the pieces nor the candidates allocate. */
+    RectList cuts;
+    physical_rect_list(x, y, width_words, height, cuts);
+    const auto cut_upload = [&](uint64_t serial) {
         const auto indexed = pack->upload_by_serial.find(serial);
         if (indexed == pack->upload_by_serial.end())
-            continue;
+            return;
         const UploadList::iterator at = indexed->second;
         Upload& upload = *at;
         for (const Rect& cut : cuts) {
@@ -1302,7 +1303,16 @@ void hd_texture_pack_invalidate(HdTexturePack* pack,
             }
         }
         if (upload.fragments.empty()) pack->uploads.erase(at);
+    };
+    SerialList found;
+    upload_index_collect(pack, cuts, found);
+    if (!found.overflow) {
+        for (unsigned i = 0; i < found.count; ++i) cut_upload(found.items[i]);
+        return;
     }
+    std::vector<uint64_t> candidate_serials;
+    upload_index_collect(pack, std::vector<Rect>(cuts.begin(), cuts.end()), &candidate_serials);
+    for (const uint64_t serial : candidate_serials) cut_upload(serial);
 }
 
 int hd_texture_pack_track_upload(HdTexturePack* pack,

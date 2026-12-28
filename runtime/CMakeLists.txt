@@ -3173,6 +3173,15 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME sw_faithful_authority_test COMMAND sw_faithful_authority_test)
 
+    # Flat triangles and rects on the CPU (drawn twice under HD authority):
+    # filled a row at a time, with the pixels of the per-pixel path.
+    add_executable(sw_flat_fill_test tests/test_sw_flat_fill.c)
+    target_include_directories(sw_flat_fill_test PRIVATE include src)
+    if(NOT WIN32)
+        target_link_libraries(sw_flat_fill_test PRIVATE m)
+    endif()
+    add_test(NAME sw_flat_fill_test COMMAND sw_flat_fill_test)
+
     # Replays renderer recordings (gpu_render_record.h) through the software
     # renderer. It uses the runtime's float flags: clang contracts a*b+c into
     # an FMA by default on arm64, which rounds recorded games' Gouraud and

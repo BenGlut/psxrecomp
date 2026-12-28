@@ -779,6 +779,39 @@ void sw_copy_rect(int src_x, int src_y, int dst_x, int dst_y, int w, int h) {
 /* Flat-shaded triangle (scanline rasterization)                      */
 /* ------------------------------------------------------------------ */
 
+/* The pixels [sx, ex) of one row of an untextured primitive: what put_opaque
+ * writes for each, but clipped and marked dirty once per row. Under HD
+ * authority every primitive is also drawn here, so a burst of large flat
+ * shapes used to cost several host frames of per-pixel checks. */
+static inline void fill_row(const RTarget *t, int sx, int ex, int y, uint16_t color) {
+    if (y < 0 || y >= t->h || y < t->cy1 || y > t->cy2) return;
+    sx = max_i(max_i(sx, t->cx1), 0);
+    ex = min_i(min_i(ex, t->cx2 + 1), t->w);
+    if (sx >= ex) return;
+
+    uint16_t *row = t->buf + (size_t)y * t->w;
+    const uint16_t set = g_mask_set_bit ? 0x8000u : 0u;
+    const int semi = g_semi_trans_enabled, mode = g_semi_trans_mode;
+    if (g_mask_check_bit) {
+        int wrote = 0;
+        for (int x = sx; x < ex; x++) {
+            if (row[x] & 0x8000) continue;
+            row[x] = (uint16_t)((semi ? blend_pixels(row[x], color, mode) : color) | set);
+            wrote = 1;
+        }
+        if (!wrote) return;
+    } else if (semi) {
+        for (int x = sx; x < ex; x++)
+            row[x] = (uint16_t)(blend_pixels(row[x], color, mode) | set);
+    } else {
+        const uint16_t c = (uint16_t)(color | set);
+        for (int x = sx; x < ex; x++) row[x] = c;
+    }
+    /* Canonical VRAM only (hi-res / wide mirrors are present-side). */
+    if (t->buf == g_vram)
+        gpu_vram_dirty_mark_row((uint32_t)y);
+}
+
 static void raster_flat_triangle(const RTarget *t,
                                  int x0, int y0, int x1, int y1,
                                  int x2, int y2, uint16_t color) {
@@ -798,12 +831,7 @@ static void raster_flat_triangle(const RTarget *t,
 
         if (xa > xb) { int tt = xa; xa = xb; xb = tt; }
 
-        int sx = max_i(xa, t->cx1);
-        int ex = min_i(xb, t->cx2 + 1);
-
-        for (int x = sx; x < ex; x++) {
-            put_opaque(t, x, y, color);
-        }
+        fill_row(t, xa, xb, y, color);
     }
 }
 
@@ -1313,17 +1341,8 @@ void sw_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0,
 
 static void raster_flat_rect(const RTarget *t, int x, int y, int w, int h,
                              uint16_t color) {
-    for (int row = 0; row < h; row++) {
-        int py = y + row;
-        if (py < t->cy1 || py > t->cy2) continue;
-
-        int sx = max_i(x, t->cx1);
-        int ex = min_i(x + w - 1, t->cx2);
-
-        for (int px = sx; px <= ex; px++) {
-            put_opaque(t, px, py, color);
-        }
-    }
+    for (int row = 0; row < h; row++)
+        fill_row(t, x, x + w, y + row, color);
 }
 
 void sw_draw_flat_rect(int x, int y, int w, int h, uint16_t color) {
