@@ -21187,6 +21187,7 @@ int main(int argc, char** argv) {
                     gc.discs.size(), game_discs.size(), g_program_discs.front());
             if (!game_discs.empty()) resolved_disc = game_discs.front();
             if (gc.runtime.has_memcard_dir)  memcard_dir   = gc.runtime.memcard_dir;
+            psx_bios_hle_set_retail_heap(gc.runtime.bios_heap_retail);
             g_fast_loading_optout = gc.runtime.fast_loading_optout;
             /* settings.toml may name the cards of this install with one climb
              * ("../saves") when the exe folder is one level below this root:

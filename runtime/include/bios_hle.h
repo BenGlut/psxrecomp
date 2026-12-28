@@ -80,6 +80,11 @@ extern int (*g_psx_bios_hle_hook)(struct CPUState* cpu, uint32_t phys);
 int psx_bios_hle_dispatch_quiet(uint32_t address);
 void psx_bios_hle_configure(int call_hle, int boot_skip);
 
+/* [runtime] bios_heap = "retail": InitHeap, malloc, free, calloc and realloc
+ * behave as the retail kernel's (4-byte block headers, first fit) once the game
+ * has started. OpenBIOS only; set before psx_bios_hle_configure(). */
+void psx_bios_hle_set_retail_heap(int on);
+
 int         psx_bios_hle_enabled(void);
 int         psx_bios_hle_boot_skip_enabled(void);
 const char* psx_bios_hle_backend_name(void); /* startup banner */
