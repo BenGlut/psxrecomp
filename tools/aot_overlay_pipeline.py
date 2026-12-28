@@ -876,12 +876,29 @@ def prepare(profile, disc, records, output, views=None):
     return inventory
 
 
-def check_disc(profile, disc, cue):
+def listed_boot_program(config, disc):
+    """The boot program's name if [prepare_disc] lists its SHA-256: the rule by which
+    setup accepts another pressing of a disc (same game, other track digests)."""
+    prep = (config or {}).get('prepare_disc') or {}
+    known = {str(value).lower() for value in prep.get('known_boot_sha256') or []}
+    name = str(prep.get('boot_exe') or '')
+    if not known or not name:
+        return None
+    try:
+        body = disc.read(name)
+    except (OSError, KeyError, ValueError):
+        return None
+    return name if hashlib.sha256(body).hexdigest() in known else None
+
+
+def check_disc(profile, disc, cue, config=None):
     """Digests of the disc's data track, or DiscNotApplicable naming both sides.
 
     A profile is facts about its exact disc(s). Any other dump (another region,
     revision, or a modified image) shares none of its verified images. A
-    `disc_set` accepts the disc if it is any one of the declared discs."""
+    `disc_set` accepts the disc if it is any one of the declared discs. Another
+    pressing that setup accepts by its boot program is accepted here too: it is
+    marked, and an image that differs makes the profile not applicable again."""
     identities = disc_identities(profile)
     digests, failures = {}, []
     for name, expected in identities:
@@ -895,6 +912,12 @@ def check_disc(profile, disc, cue):
                 break
         if matched:
             return digests
+    boot = listed_boot_program(config, disc)
+    if boot:
+        disc.other_pressing = True
+        print(f'Another pressing with the same boot program ({boot}): the AOT profile applies, '
+              'each image is checked on this disc', flush=True)
+        return digests
     actual = ', '.join(f'{algorithm} {value}' for algorithm, value in sorted(digests.items()))
     raise DiscNotApplicable(
         f"the AOT profile for {profile['game_id']} describes the disc whose data "
@@ -929,7 +952,7 @@ def extract(profile_path, game_toml, recompiler, output, cue=None, disc=None, pr
     cue = game_disc(game_toml, config, cue)
     if disc is None:
         disc = Disc(cue, output)
-        check_disc(profile, disc, cue)
+        check_disc(profile, disc, cue, config)
     output.mkdir(parents=True, exist_ok=True)
     try:
         disc = prepared_files.prepare(disc, profile)
@@ -1353,7 +1376,7 @@ def run():
     require(cue.is_file(), f'Disc not found: {cue}')
     disc = Disc(cue, args.work_dir)
     try:
-        disc_digests = check_disc(profile, disc, cue)
+        disc_digests = check_disc(profile, disc, cue, game_config)
     except DiscNotApplicable:
         if out_dir is not None and args.clear_if_not_applicable:
             removed = clear_static(out_dir)
@@ -1378,7 +1401,15 @@ def run():
     # Every release extracts again from the supported original disc. A private
     # new work directory excludes runtime caches and incomplete prior attempts.
     work = Path(tempfile.mkdtemp(prefix='disc-aot-', dir=args.work_dir.resolve()))
-    inventory = extract(profile_path, config, recompiler, work, cue=cue, disc=disc, profile=profile)
+    try:
+        inventory = extract(profile_path, config, recompiler, work, cue=cue, disc=disc, profile=profile)
+    except ValueError as exc:      # ProfileError, and a mod package bound to one disc
+        if getattr(disc, 'other_pressing', False) is not True:
+            raise
+        # Same boot program, other content: setup goes on without the shard, as before.
+        if out_dir is not None and args.clear_if_not_applicable:
+            clear_static(out_dir)
+        raise DiscNotApplicable(f'{Path(cue).name} has the listed boot program, but {exc}') from exc
     print(f"Verified {len(inventory['required_images'])} images / {len(inventory['jobs'])} recipes", flush=True)
     if args.action == 'release':
         require(args.stage is not None, 'release requires --stage')
