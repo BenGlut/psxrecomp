@@ -1591,6 +1591,27 @@ class StaticGenerationTest(unittest.TestCase):
         self.assertIn('other.cue', message)
         self.assertIsInstance(caught.exception, ValueError)
 
+    def test_another_pressing_with_the_listed_boot_program_is_accepted(self):
+        program = b'the same boot program'
+        wrong = {**self.profile, 'disc_hashes': dict(sha256='ab' * 32)}
+        def config(digest):
+            return dict(prepare_disc=dict(boot_exe='SLES_000.01', known_boot_sha256=[digest]))
+        disc = mock.Mock(binary=self.track, other_pressing=False)
+        disc.read.return_value = program
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(pipeline.check_disc(wrong, disc, 'other.cue', config(sha(program).upper())),
+                             dict(sha256=self.profile['disc_hashes']['sha256']))
+        self.assertIs(disc.other_pressing, True)
+        self.assertIn('SLES_000.01', out.getvalue())
+        for label, given, error in [('another program', config('0' * 64), None), ('no list', {}, None),
+                                    ('no config', None, None), ('unreadable', config(sha(program)), KeyError('x'))]:
+            disc = mock.Mock(binary=self.track, other_pressing=False)
+            disc.read.return_value = program
+            disc.read.side_effect = error
+            with self.subTest(label), self.assertRaises(pipeline.DiscNotApplicable):
+                pipeline.check_disc(wrong, disc, 'other.cue', given)
+            self.assertIs(disc.other_pressing, False)
+
     def test_command_line_exit_codes(self):
         for raised, code, text in [(pipeline.DiscNotApplicable('other disc'), 3, 'not applicable: other disc'),
                                    (pipeline.ProfileError('drift'), 1, 'error: drift')]:
