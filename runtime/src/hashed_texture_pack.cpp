@@ -1368,9 +1368,9 @@ int hashed_texture_pack_dump_draw(HashedTexturePack* p, const HdTextureDrawQuery
                 if (source) p->pages.push_back({source,q->depth,q->clut_x,q->clut_y});
             }
             if (source) {
-                changed = record_usage(*p,*source,rect,*q,st != 0);
-                cover_add(p->cover, source->rect);
+                cover_add(p->cover, source->rect);   /* before record_usage: should it throw, the page is tracked already */
                 if (q->depth < 2) cover_add(p->cover, {q->clut_x,q->clut_y,q->depth == 0 ? 16u : 256u,1});
+                changed = record_usage(*p,*source,rect,*q,st != 0);
             }
         }
         if (!p->lifecycle_error.empty()) { error_text(error,capacity,p->lifecycle_error); return HD_TEXTURE_LOOKUP_ERROR; }
