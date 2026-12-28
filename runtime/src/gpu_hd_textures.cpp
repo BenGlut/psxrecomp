@@ -814,7 +814,7 @@ static int lease_beetle(const HdTextureMatch& match, GpuHdTextureImage* image,
 static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart* parts, size_t count,
                            bool bare_last_line, GpuHdTextureImage* image, Lease& lease) {
     const unsigned per_word = 4u >> query.depth;
-    const bool indexed = parts[0].entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED;
+    const bool indexed = parts[0].entry.palette_hash >= HD_TEXTURE_PALETTE_INDEXED8;
     unsigned x0 = 1024, y0 = 512, x1 = 0, y1 = 0;
     for (size_t i = 0; i < count; ++i) {
         x0 = std::min<unsigned>(x0, parts[i].x); x1 = std::max<unsigned>(x1, parts[i].x + parts[i].width_words);
@@ -944,7 +944,7 @@ static int acquire_beetle(const HdTextureDrawQuery& query, GpuHdTextureImage* im
     image->source_height = match.upload_height;
     image->origin_u = query.u_first - (match.source_word_x * pixels_per_word + (query.u_first % pixels_per_word));
     image->origin_v = query.v_first - match.source_y;
-    image->alpha_mode = match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED ? 5 :
+    image->alpha_mode = match.entry.palette_hash >= HD_TEXTURE_PALETTE_INDEXED8 ? 5 :
                         match.entry.own_blend ? 6 : 1;
     return 1;
 }

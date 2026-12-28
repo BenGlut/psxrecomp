@@ -125,6 +125,10 @@ avoids another expansion for upload. GPU storage and pack files are unchanged.
 Pack artwork is supplied separately. Matching depends on native game pixels
 and palettes; a different region or revision may not match. PNG, JPEG, and static WebP are supported,
 with a maximum of 8192 pixels per side, 64 MiB encoded, and 64 MiB decoded RGBA.
+In a CRC-32 pack, `<hash>-index.png` holds palette indices and follows whatever
+CLUT the draw uses. A page that the game draws both with 16 and with 256
+colours takes a second one, `<hash>-index8.png`, which 8-bit draws use instead.
+
 Unsupported identities, configuration features, or images fall back to the
 original artwork. Beetle-keyed RGBA replacements use their own alpha for
 coverage: zero alpha is transparent, and occupied artwork can fill holes in

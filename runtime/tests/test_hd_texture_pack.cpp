@@ -442,6 +442,17 @@ void test_add_picture() {
     std::fill(rgba.begin(), rgba.end(), uint8_t(9));
     check(hd_texture_pack_add_picture(pack, hash, HD_TEXTURE_PALETTE_INDEXED, rgba.data(), 64, 8) == 1,
           "adding it again changes nothing");
+    auto q8 = q; q8.depth = HD_TEXTURE_DEPTH_8BPP; q8.u_last = 15;
+    check(hd_texture_pack_match(pack, &q8, &match) == HD_TEXTURE_LOOKUP_FOUND &&
+              match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED,
+          "without a picture of their own, 8-bit draws take the index picture");
+    check(hd_texture_pack_add_picture(pack, hash, HD_TEXTURE_PALETTE_INDEXED8, rgba.data(), 64, 8) == 1 &&
+              hd_texture_pack_match(pack, &q8, &match) == HD_TEXTURE_LOOKUP_FOUND &&
+              match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED8,
+          "8-bit draws take the index8 picture");
+    check(hd_texture_pack_match(pack, &q, &match) == HD_TEXTURE_LOOKUP_FOUND &&
+              match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED,
+          "4-bit draws keep the index picture");
     hd_texture_pack_set_decode_budget(pack, 0);
     HdTexturePixels pixels{};
     check(hd_texture_pack_request_decode(pack, hash, HD_TEXTURE_PALETTE_INDEXED) == HD_TEXTURE_LOOKUP_FOUND &&

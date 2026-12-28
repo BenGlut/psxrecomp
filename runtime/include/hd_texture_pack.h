@@ -31,6 +31,10 @@ enum HdTextureLookupStatus {
  * palette the game draws the texture with (highlights, fades). An exact
  * TTTTTTTT-PPPPPPPP image still wins for its own palette. */
 #define HD_TEXTURE_PALETTE_INDEXED 0xFFFFFFFFu
+/* "<hash>-index8.png": the index picture that 8-bit draws of this upload take
+ * instead of "-index" (a page holding both 16- and 256-colour artwork reads as
+ * noise in the other depth). Without it, 8-bit draws use "-index" as before. */
+#define HD_TEXTURE_PALETTE_INDEXED8 0xFFFFFFFEu
 
 typedef struct HdTexturePackInfo {
     const char* asset_root;       /* valid until hd_texture_pack_destroy */

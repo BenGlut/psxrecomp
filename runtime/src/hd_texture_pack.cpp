@@ -68,6 +68,20 @@ uint64_t make_key(uint32_t texture_hash, uint32_t palette_hash) {
     return (uint64_t{texture_hash} << 32) | palette_hash;
 }
 
+bool is_indexed(uint32_t palette_hash) {
+    return palette_hash == HD_TEXTURE_PALETTE_INDEXED || palette_hash == HD_TEXTURE_PALETTE_INDEXED8;
+}
+
+/* The index picture of an upload for a draw of this depth, or end(). */
+template <typename Entries>
+auto find_index(Entries& entries, uint32_t texture_hash, uint8_t depth) {
+    if (depth == HD_TEXTURE_DEPTH_8BPP) {
+        const auto own = entries.find(make_key(texture_hash, HD_TEXTURE_PALETTE_INDEXED8));
+        if (own != entries.end()) return own;
+    }
+    return entries.find(make_key(texture_hash, HD_TEXTURE_PALETTE_INDEXED));
+}
+
 void write_error(char* error, size_t capacity, const std::string& message) {
     if (!error || capacity == 0) return;
     std::snprintf(error, capacity, "%s", message.c_str());
@@ -118,6 +132,10 @@ bool parse_key_text(const std::string& text,
         return false;
     if (ascii_lower(text.substr(dash + 1)) == "index") {
         *palette_hash = HD_TEXTURE_PALETTE_INDEXED;
+        return parse_hex_component(text.substr(0, dash), texture_hash);
+    }
+    if (ascii_lower(text.substr(dash + 1)) == "index8") {
+        *palette_hash = HD_TEXTURE_PALETTE_INDEXED8;
         return parse_hex_component(text.substr(0, dash), texture_hash);
     }
     return parse_hex_component(text.substr(0, dash), texture_hash) &&
@@ -955,7 +973,7 @@ int match_several(const HdTexturePack* pack, const HdTextureDrawQuery& query, co
         if (!one_place || words != size_t{upload.width} * upload.height) continue;
         auto record = pack->entries.find(make_key(upload.hash, palette_hash));
         if (record == pack->entries.end() && query.depth != HD_TEXTURE_DEPTH_16BPP)
-            record = pack->entries.find(make_key(upload.hash, HD_TEXTURE_PALETTE_INDEXED));
+            record = find_index(pack->entries, upload.hash, query.depth);
         if (record == pack->entries.end() || record->second.ambiguous) continue;
         if (count == capacity) return HD_TEXTURE_LOOKUP_NONE;
         HdTexturePart& part = parts[count];
@@ -963,8 +981,8 @@ int match_several(const HdTexturePack* pack, const HdTextureDrawQuery& query, co
         part.x = static_cast<uint16_t>(at.x); part.y = static_cast<uint16_t>(at.y);
         part.width_words = upload.width; part.height = upload.height;
         /* Colours and palette entries do not go into one picture. */
-        if ((part.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED) !=
-            (parts[0].entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED)) return HD_TEXTURE_LOOKUP_NONE;
+        if (is_indexed(part.entry.palette_hash) !=
+            is_indexed(parts[0].entry.palette_hash)) return HD_TEXTURE_LOOKUP_NONE;
         ++count;
         std::vector<Rect> next;
         for (const Rect& piece : uncovered) {
@@ -1117,7 +1135,7 @@ int hd_texture_pack_add_missing(HdTexturePack* pack, const char* other_root,
         for (const auto& item : other->entries) {
             const EntryRecord& record = item.second;
             if (pack->entries.count(item.first) ||
-                (record.palette_hash != HD_TEXTURE_PALETTE_INDEXED &&
+                (!is_indexed(record.palette_hash) &&
                  pack->entries.count(make_key(record.texture_hash, HD_TEXTURE_PALETTE_INDEXED))))
                 continue;
             entries.emplace(item.first, record);
@@ -1648,7 +1666,7 @@ int hd_texture_pack_match_parts(HdTexturePack* pack,
         const Upload& upload = *indexed->second;
         auto record = pack->entries.find(make_key(upload.hash, palette_hash));
         if (record == pack->entries.end() && query->depth != HD_TEXTURE_DEPTH_16BPP)
-            record = pack->entries.find(make_key(upload.hash, HD_TEXTURE_PALETTE_INDEXED));
+            record = find_index(pack->entries, upload.hash, query->depth);
         if (record == pack->entries.end()) continue;
         if (wanted.empty()) wanted.assign(wanted_list.begin(), wanted_list.end());
         if (!covered_by_upload(upload, wanted)) continue;
@@ -1674,7 +1692,7 @@ int hd_texture_pack_match_parts(HdTexturePack* pack,
             if (!first) continue;
             auto record = pack->entries.find(make_key(upload.hash, palette_hash));
             if (record == pack->entries.end() && query->depth != HD_TEXTURE_DEPTH_16BPP)
-                record = pack->entries.find(make_key(upload.hash, HD_TEXTURE_PALETTE_INDEXED));
+                record = find_index(pack->entries, upload.hash, query->depth);
             if (record == pack->entries.end() || record->second.ambiguous) continue;
             const int origin_x = int(first->rect.x) - int(first->source_x);
             const int origin_y = int(first->rect.y) - int(first->source_y);
