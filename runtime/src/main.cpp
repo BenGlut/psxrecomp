@@ -585,6 +585,12 @@ static bool   g_mouse_capture_wanted = true;   /* mouse_capture; MouseCapture ho
 static bool   g_mouse_capture_set = false;
 static bool   g_mouse_captured = false;        /* SDL relative mode is on */
 static double g_mouse_frac[2] = { 0.0, 0.0 };  /* sub-count remainder per axis */
+/* A mod that places the game's own pointer where the computer's is
+ * (psx_mod_set_pointer_follow): no capture, last pointer place in window
+ * units, and whether it moved since the mod read it. */
+static bool   g_pointer_follow = false;
+static bool   g_pointer_moved = false;
+static float  g_pointer_at[2] = { 0.0f, 0.0f };
 
 /* Offline SIO sample loop bound (from game.toml players; clamped). */
 static int g_offline_pad_count = 2;
@@ -10035,7 +10041,7 @@ static void mouse_set_relative(bool on) {
  * is open; release otherwise so the pointer is usable. */
 static bool mouse_capture_requested(void) {
     return !g_headless && !psx_netplay_active() && mouse_seat_configured() &&
-           g_mouse_capture_wanted && host_hotkey_input_focused() &&
+           !g_pointer_follow && g_mouse_capture_wanted && host_hotkey_input_focused() &&
            !savestate_menu_is_open() && !psx_host_ui_capture_active() &&
            !psx_runtime_menu_is_open() && !psx_rewind_is_open();
 }
@@ -10044,12 +10050,31 @@ static void mouse_capture_sync(void) {
     mouse_set_relative(mouse_capture_requested());
 }
 
+static bool pointer_follow_live(void) {
+    return g_pointer_follow && !g_headless && !psx_netplay_active() &&
+           mouse_seat_configured() && !savestate_menu_is_open() && !psx_host_ui_capture_active() &&
+           !psx_runtime_menu_is_open() && !psx_rewind_is_open();
+}
+
+/* The game draws its own pointer: hide the computer's while it is followed. */
+static void pointer_cursor_sync(bool hide) {
+    static bool hidden = false;
+    if (hide == hidden) return;
+    hidden = hide;
+#if defined(PSX_SDL3)
+    if (hide) SDL_HideCursor(); else SDL_ShowCursor();
+#else
+    SDL_ShowCursor(hide ? SDL_DISABLE : SDL_ENABLE);
+#endif
+}
+
 static void latch_mouse_button_down(const SDL_MouseButtonEvent& event) {
     const bool left = event.button == SDL_BUTTON_LEFT;
     const bool right = event.button == SDL_BUTTON_RIGHT;
-    if ((!left && !right) || !g_mouse_captured || !sdl_window ||
+    if ((!left && !right) || !sdl_window ||
         event.windowID != SDL_GetWindowID(sdl_window) || event.which == SDL_TOUCH_MOUSEID ||
-        !mouse_capture_requested() || savestate_input_guard_active()) return;
+        !(pointer_follow_live() || (g_mouse_captured && mouse_capture_requested())) ||
+        savestate_input_guard_active()) return;
 #if defined(PSX_SDL3)
     if (event.which == SDL_PEN_MOUSEID) return;
 #endif
@@ -10058,7 +10083,7 @@ static void latch_mouse_button_down(const SDL_MouseButtonEvent& event) {
 }
 
 static void mouse_capture_toggle(void) {
-    if (!mouse_seat_configured()) return;
+    if (!mouse_seat_configured() || g_pointer_follow) return;
     g_mouse_capture_wanted = !g_mouse_capture_wanted;
     mouse_capture_sync();
     char key[32];
@@ -10076,6 +10101,7 @@ static void mouse_capture_toggle(void) {
  * frame. Released capture or lost focus feeds nothing and drops unread
  * motion, and both buttons read released. */
 static void sample_mouse_ports(void) {
+    pointer_cursor_sync(pointer_follow_live());
     if (g_headless || !mouse_seat_configured()) return;
     mouse_capture_sync();
     float fx = 0.0f, fy = 0.0f;
@@ -10087,9 +10113,20 @@ static void sample_mouse_ports(void) {
     fx = (float)ix;
     fy = (float)iy;
 #endif
-    const bool live = g_mouse_captured && mouse_capture_requested();
+    /* A followed pointer gives its buttons; its moves are the mod's. */
+    const bool follow = pointer_follow_live();
+    const bool live = follow || (g_mouse_captured && mouse_capture_requested());
+    Uint32 held = (Uint32)buttons;
+    if (follow) {
+#if defined(PSX_SDL3)
+        float mx = 0.0f, my = 0.0f;
+#else
+        int mx = 0, my = 0;
+#endif
+        held = (Uint32)SDL_GetMouseState(&mx, &my);
+    }
     int dx = 0, dy = 0;
-    if (live) {
+    if (live && !follow) {
         const double x = (double)fx * g_mouse_sensitivity + g_mouse_frac[0];
         const double y = (double)fy * g_mouse_sensitivity + g_mouse_frac[1];
         dx = (int)x;
@@ -10106,9 +10143,52 @@ static void sample_mouse_ports(void) {
             continue;
         }
         sio_mouse_add_motion(s, dx, dy);
-        sio_set_mouse_buttons(s, (buttons & SDL_BUTTON_LMASK) != 0,
-                              (buttons & SDL_BUTTON_RMASK) != 0);
+        sio_set_mouse_buttons(s, (held & SDL_BUTTON_LMASK) != 0,
+                              (held & SDL_BUTTON_RMASK) != 0);
     }
+}
+
+/* Where a window point lies on the game's picture, 0..1 in each axis (below 0
+ * or above 1 outside it). False when no picture is placed. */
+static bool host_point_on_picture(double mx, double my, double* u, double* v) {
+    int ww = 0, wh = 0;
+    if (!sdl_window) return false;
+    SDL_GetWindowSize(sdl_window, &ww, &wh);
+    int rx = 0, ry = 0, rw = 0, rh = 0;
+    guncon_letterbox(ww, wh, g_output.num, g_output.den, &rx, &ry, &rw, &rh);
+    /* Whole steps are counted in pixels; the pointer is in window points. */
+    double ox = rx, oy = ry, sx = rw, sy = rh;
+    int pw = 0, ph = 0, ix, iy, iw, ih;
+    if (g_video_integer_scaling && ww > 0 && wh > 0) {
+        GpuDisplayInfo di;
+        gpu_get_display_info(&di);
+        SDL_GL_GetDrawableSize(sdl_window, &pw, &ph);
+        if (psx_integer_fit(pw, ph, g_output.num, g_output.den,
+                            (int)di.width, (int)di.height, &ix, &iy, &iw, &ih)) {
+            const double px = (double)ww / pw, py = (double)wh / ph;
+            ox = ix * px; oy = iy * py; sx = iw * px; sy = ih * py;
+        }
+    }
+    if (rw <= 0 || rh <= 0) return false;
+    *u = (mx - ox) / sx;
+    *v = (my - oy) / sy;
+    return true;
+}
+
+extern "C" void psx_mod_set_pointer_follow(int on) {
+    g_pointer_follow = on != 0;
+    g_pointer_moved = false;
+}
+
+extern "C" int psx_mod_host_pointer(float* x, float* y) {
+    double u = 0.0, v = 0.0;
+    if (!pointer_follow_live() || !g_pointer_moved ||
+        !host_point_on_picture(g_pointer_at[0], g_pointer_at[1], &u, &v)) return 0;
+    g_pointer_moved = false;
+    /* Past the picture's edge the pointer stays on it. */
+    *x = (float)(u < 0.0 ? 0.0 : u > 1.0 ? 1.0 : u);
+    *y = (float)(v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v);
+    return 1;
 }
 
 static bool guncon_seat_configured(void) {
@@ -10160,29 +10240,11 @@ static void sample_guncon_ports(void) {
         btn = guncon_host_buttons(held(PSX_GC_TRIGGER), held(PSX_GC_A), held(PSX_GC_B),
                                   held(PSX_GC_NO_LIGHT), held(PSX_GC_OFFSCREEN_SHOT),
                                   &no_light);
-        int ww = 0, wh = 0;
-        SDL_GetWindowSize(sdl_window, &ww, &wh);
-        int rx = 0, ry = 0, rw = 0, rh = 0;
-        guncon_letterbox(ww, wh, g_output.num, g_output.den,
-                         &rx, &ry, &rw, &rh);
-        /* Whole steps are counted in pixels; the pointer is in window points. */
-        double ox = rx, oy = ry, sx = rw, sy = rh;
-        int pw = 0, ph = 0, ix, iy, iw, ih;
-        if (g_video_integer_scaling && ww > 0 && wh > 0) {
-            GpuDisplayInfo di;
-            gpu_get_display_info(&di);
-            SDL_GL_GetDrawableSize(sdl_window, &pw, &ph);
-            if (psx_integer_fit(pw, ph, g_output.num, g_output.den,
-                                (int)di.width, (int)di.height, &ix, &iy, &iw, &ih)) {
-                const double px = (double)ww / pw, py = (double)wh / ph;
-                ox = ix * px; oy = iy * py; sx = iw * px; sy = ih * py;
-            }
-        }
-        if (rw > 0 && rh > 0 && !no_light) {
+        double u = 0.0, v = 0.0;
+        if (!no_light && host_point_on_picture((double)mx, (double)my, &u, &v)) {
             uint32_t x1 = 0, x2 = 0, y1 = 0, y2 = 0, hr1 = 0, hr2 = 0;
             gpu_get_crtc_debug(&x1, &x2, &y1, &y2, &hr1, &hr2);
-            guncon_map_pointer(((double)mx - ox) / sx,
-                               ((double)my - oy) / sy,
+            guncon_map_pointer(u, v,
                                x1, x2, y1, y2, psx_video_timing_is_pal(),
                                &gx, &gy);
         }
@@ -10705,6 +10767,11 @@ static bool drain_host_events() {
                 for (int s = 0; s < PSX_MAX_PLAYERS; ++s)
                     if (g_players[s].kind == 2 && g_players[s].instance == instance)
                         toggle_live_pad_mode(s);
+        } else if (ev.type == SDL_MOUSEMOTION && g_pointer_follow && sdl_window &&
+                   ev.motion.windowID == SDL_GetWindowID(sdl_window)) {
+            g_pointer_at[0] = (float)ev.motion.x;
+            g_pointer_at[1] = (float)ev.motion.y;
+            g_pointer_moved = true;
         } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
             latch_mouse_button_down(ev.button);
         } else if (ev.type == SDL_KEYDOWN) {
