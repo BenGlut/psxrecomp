@@ -2303,7 +2303,24 @@ static const char *TEX_FS =
     "  vec2 t=clamp((uv-v_hd_source.xy)/v_hd_source.zw,lo,max(lo,hi));\n"
     /* As in hd_texel; inside one upload t stays off 0 and 1 (lo, hi). */
     "  if(v_hd_mode==1 || v_hd_mode>=5) t=fract(t);\n"
-    "  return textureGrad(u_hd_texture,t,dx/v_hd_source.zw,dy/v_hd_source.zw);\n"
+    "  vec4 c=textureGrad(u_hd_texture,t,dx/v_hd_source.zw,dy/v_hd_source.zw);\n"
+    /* An empty replacement texel is black with alpha 0. Filtered as it is, it
+     * darkens the edge of a cut-out and widens it by half a texel. As in the
+     * native filters it carries no weight: the nearest texel decides what is
+     * seen and its STP bit (the same outline as unfiltered), and the colour
+     * comes from the texels around that are not empty. */
+    "  vec2 at=t*sz-0.5; ivec2 b=ivec2(floor(at)); vec2 w=at-vec2(b); ivec2 top=ivec2(sz)-1;\n"
+    "  vec3 sum=vec3(0.0); float cover=0.0; int empty=0;\n"
+    "  for(int y=0;y<2;++y) for(int x=0;x<2;++x){\n"
+    "    vec4 n=texelFetch(u_hd_texture,clamp(b+ivec2(x,y),ivec2(0),top),0);\n"
+    "    float k=(x==0 ? 1.0-w.x : w.x)*(y==0 ? 1.0-w.y : w.y);\n"
+    "    if(n.a==0.0) ++empty; else { sum+=n.rgb*k; cover+=k; }\n"
+    "  }\n"
+    "  if(empty==0) return c;\n"
+    "  vec4 own=texelFetch(u_hd_texture,clamp(ivec2(floor(t*sz)),ivec2(0),top),0);\n"
+    "  if(own.a==0.0) return vec4(0.0);\n"
+    "  bool magnified=max(length(dx/v_hd_source.zw*sz),length(dy/v_hd_source.zw*sz))<=1.0;\n"
+    "  return vec4(magnified && cover>0.0 ? sum/cover : c.rgb, own.a);\n"
     "}\n"
     /* [video] texture_lod: mip-level emulation for CLUT/15-bit pages, which
      * have no GL mip chain (they are decoded per fetch from raw VRAM). The
