@@ -1,7 +1,8 @@
 """The Windows setup refuses a folder it cannot build in, and its failures name the first error.
 
 GrandTheftAutoRecomp issue 1: the window said only "emitters cmake configure failed (exit 1)". Measured on Windows 11:
-a game folder of 74 characters or with [ ] in it stops there, as does a stray CFLAGS variable.
+a game folder of 74 characters or with [ ] in it stops there, as does a stray CFLAGS variable. A folder over 70
+characters now builds in the short layout, up to 128.
 """
 import argparse
 import importlib.util
@@ -25,11 +26,20 @@ def folder(length: int) -> str:
 
 class FolderTest(unittest.TestCase):
     def test_measured_lengths(self):
-        self.assertEqual(cli.windows_folder_problem(folder(70), False), "")
-        self.assertIn("74 characters long (70 at most)", cli.windows_folder_problem(folder(74), False))
+        self.assertEqual(cli.windows_folder_problem(folder(128), False), "")
+        self.assertIn("129 characters long (128 at most)", cli.windows_folder_problem(folder(129), False))
+
+    def test_long_folders_get_the_short_layout(self):
+        with patch.object(cli.sys, "platform", "win32"):
+            self.assertFalse(cli.windows_short_layout(folder(70)))
+            self.assertEqual(cli._short_layout_args(folder(70)), [])
+            self.assertTrue(cli.windows_short_layout(folder(71)))
+            self.assertEqual(cli._short_layout_args(folder(71)), ["-DCMAKE_POLICY_DEFAULT_CMP0168=NEW"])
+        with patch.object(cli.sys, "platform", "linux"):
+            self.assertFalse(cli.windows_short_layout(folder(200)))
 
     def test_long_paths_setting_is_trusted(self):
-        self.assertEqual(cli.windows_folder_problem(folder(120), True), "")
+        self.assertEqual(cli.windows_folder_problem(folder(200), True), "")
 
     def test_signs(self):
         for bad in ("C:\\GTA [PAL]", "C:\\GTA; 1"):

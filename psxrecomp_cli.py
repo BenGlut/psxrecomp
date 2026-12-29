@@ -301,6 +301,8 @@ def _find_recompiler_tool(project_root: Path, basename: str, env_name: str) -> P
         # tool would be rebuilt correctly and then never used.
         project_root / "psxrecomp" / "recompiler" / "build-analyze",
         ROOT / "recompiler" / "build-analyze",
+        # A long Windows folder builds them here (see WINDOWS_FOLDER_USUAL); an older tree elsewhere is stale then.
+        *([project_root / WINDOWS_SHORT_BUILD_DIR] if windows_short_layout(project_root) else []),
         # The project's own emitter tree comes before the framework's. It is
         # what tools/ci/build_emitters.sh (CI and the scaffold) builds from the
         # pinned submodule, while psxrecomp/recompiler/build is whatever a
@@ -612,6 +614,8 @@ def _build_recompiler_targets(
     except FileNotFoundError:
         pass
 
+    if windows_short_layout(project_root):
+        build_dir = project_root / WINDOWS_SHORT_BUILD_DIR
     if build_dir_override is not None:
         build_dir = build_dir_override
 
@@ -693,6 +697,7 @@ def _build_recompiler_targets(
     cmake_args.extend(
         _pack_sysroot_cmake_args(clang_c, (*cmake_args, *extra_cmake_args))
     )
+    cmake_args.extend(_short_layout_args(project_root))
     cmake_args.extend(extra_cmake_args)
 
     progress.log(" ".join(cmake_args))
@@ -1873,6 +1878,7 @@ def _cmake_configure(
         "-DCMAKE_BUILD_TYPE=Release",
         f"-DPSX_PGO={pgo}",
         *compiler_args,
+        *_short_layout_args(project_root),
         *extra,
     ]
     progress.log(" ".join(cmd))
@@ -2865,15 +2871,27 @@ def _configure_stdio() -> None:
                 pass
 
 
-# Longest game folder a Windows setup is known to build in, with long paths off (the Windows default). Measured on
-# Windows 11 (GrandTheftAutoRecomp issue 1): 70 characters build, 74 stop in Ninja with "Filename longer than 260
-# characters", under recompiler/build/_deps.
-WINDOWS_FOLDER_MAX = 70
+# Windows game folders (issue 1 of GrandTheftAutoRecomp, measured on Windows 11 with long paths off, the default).
+# The usual layout builds up to 70 characters: past that Ninja stops with "Filename longer than 260 characters", in
+# FetchContent's sub-builds under recompiler/build/_deps. A longer folder gets the short layout: the recompiler's build
+# tools go to <game folder>/_b and CMake fetches its libraries without sub-builds (CMP0168). That builds up to 128, where
+# the longest source file of a kit reaches Windows' 260.
+WINDOWS_FOLDER_USUAL = 70
+WINDOWS_FOLDER_MAX = 128
+WINDOWS_SHORT_BUILD_DIR = "_b"
 # Compiler variables other programs leave in Windows. CMake and clang obey them and the compiler test then fails
 # (CFLAGS=/O2 does). The setup brings its own compiler and headers.
 _FOREIGN_BUILD_VARS = (
     "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH",
 )
+
+
+def windows_short_layout(project_root: Path | str) -> bool:
+    return sys.platform == "win32" and len(str(project_root)) > WINDOWS_FOLDER_USUAL
+
+
+def _short_layout_args(project_root: Path | str) -> list[str]:
+    return ["-DCMAKE_POLICY_DEFAULT_CMP0168=NEW"] if windows_short_layout(project_root) else []
 
 
 def windows_folder_problem(root: str, long_paths: bool) -> str:
