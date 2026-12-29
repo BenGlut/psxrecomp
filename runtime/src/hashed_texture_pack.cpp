@@ -1433,6 +1433,8 @@ int hashed_texture_pack_dump_draw(HashedTexturePack* p, const HdTextureDrawQuery
             }
         } else {
             const Rect page{q->page_x,q->page_y,256/expansion(q->depth),256};
+            /* A page that reaches past the edge of VRAM is not captured. */
+            if (!valid_rect(page)) return HD_TEXTURE_LOOKUP_NONE;
             auto existing = std::find_if(p->pages.begin(),p->pages.end(),[&](const PageSource& value) {
                 return value.depth == q->depth && value.source->rect.x == page.x && value.source->rect.y == page.y &&
                     (q->depth == 2 || (value.clut_x == q->clut_x && value.clut_y == q->clut_y));
