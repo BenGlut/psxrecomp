@@ -1,11 +1,13 @@
 #include "hd_texture_pack.h"
 #include "texture_pack_preload.hpp"
+#include "hd_texture_reference.hpp"
 
 #ifndef HD_TEXTURE_PACK_DISABLE_PNG_DECODE
 #include "../third_party/stb_image.h" /* declarations only; implementation is shared */
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <atomic>
 #include <array>
 #include <condition_variable>
@@ -794,6 +796,12 @@ struct HdTexturePack {
     Rect copy_source{};
     Rect copy_destination{};
     DecodeCache decode;
+    /* Pictures that uploads are looked for in, their entries' keys in the same
+     * order, and what was found for each piece (by content and size). */
+    psx_hdref::Set references;
+    std::vector<uint64_t> reference_keys;
+    std::unordered_map<uint64_t, psx_hdref::Hit> reference_hits;
+    HdTextureReferenceStats reference_stats{};
 };
 
 /* Identity: FNV-1a over the sorted replacement keys (texture and palette
@@ -1018,6 +1026,92 @@ int match_several(const HdTexturePack* pack, const HdTextureDrawQuery& query, co
     return HD_TEXTURE_LOOKUP_FOUND;
 }
 
+namespace {
+
+constexpr size_t kMaxReferenceHits = 8192;
+
+/* The native dots that a reference picture's PNG carries. */
+bool read_reference(const std::string& path, psx_hdref::Picture* picture) {
+    std::ifstream input(fs::u8path(path), std::ios::binary);
+    uint8_t head[8];
+    if (!input.read(reinterpret_cast<char*>(head), 8) || std::memcmp(head, "\x89PNG\r\n\x1a\n", 8) != 0)
+        return false;
+    while (input.read(reinterpret_cast<char*>(head), 8)) {
+        const uint32_t size = uint32_t{head[0]} << 24 | uint32_t{head[1]} << 16 | uint32_t{head[2]} << 8 | head[3];
+        if (std::memcmp(head + 4, "IEND", 4) == 0) return false;
+        if (std::memcmp(head + 4, "psRf", 4) != 0) {
+            if (!input.seekg(std::streamoff{size} + 4, std::ios::cur)) return false;
+            continue;
+        }
+        uint8_t side[4];
+        if (size < 4 || !input.read(reinterpret_cast<char*>(side), 4)) return false;
+        picture->width = side[0] | unsigned{side[1]} << 8;
+        picture->height = side[2] | unsigned{side[3]} << 8;
+        if (picture->width > psx_hdref::kMaxSide || picture->height > psx_hdref::kMaxSide ||
+            size != 4 + size_t{picture->width} * picture->height * 2) return false;
+        std::vector<uint8_t> bytes(size - 4);
+        if (!input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
+            return false;
+        picture->dots.resize(bytes.size() / 2);
+        for (size_t i = 0; i < picture->dots.size(); ++i)
+            picture->dots[i] = static_cast<uint16_t>(bytes[2 * i] | bytes[2 * i + 1] << 8);
+        return true;
+    }
+    return false;
+}
+
+/* The entries of reference pictures, their dots read and indexed. One whose
+ * file does not carry them is no entry. */
+void load_references(HdTexturePack* pack) {
+    std::vector<uint64_t> keys;
+    for (const auto& entry : pack->entries)
+        if (entry.second.palette_hash == HD_TEXTURE_PALETTE_REFERENCE) keys.push_back(entry.first);
+    if (keys.empty()) return;
+    std::sort(keys.begin(), keys.end());
+    const auto t0 = std::chrono::steady_clock::now();
+    for (const uint64_t key : keys) {
+        const EntryRecord& record = pack->entries.at(key);
+        if (record.ambiguous) continue;
+        psx_hdref::Picture picture;
+        if (read_reference(record.replacement_path, &picture) && pack->references.add(std::move(picture)))
+            pack->reference_keys.push_back(key);
+        else
+            pack->entries.erase(key);
+    }
+    pack->references.index();
+    pack->reference_stats.pictures = static_cast<unsigned>(pack->references.size());
+    pack->reference_stats.index_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+uint64_t piece_key(uint32_t hash, unsigned width, unsigned height) {
+    return uint64_t{hash} << 32 | uint64_t{width} << 16 | height;
+}
+
+/* An upload with no entry of its own: where in a reference picture it comes
+ * from. The same content is looked for once. */
+void find_piece(HdTexturePack* pack, uint32_t hash, const uint16_t* words,
+                unsigned width, unsigned height) {
+    if (pack->references.size() == 0 || pack->entries.count(make_key(hash, 0))) return;
+    const uint64_t key = piece_key(hash, width, height);
+    if (pack->reference_hits.count(key)) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const psx_hdref::Hit hit = pack->references.find(words, width, height);
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    HdTextureReferenceStats& s = pack->reference_stats;
+    ++s.searched;
+    s.found += hit.found == psx_hdref::Found::one;
+    s.flat += hit.found == psx_hdref::Found::flat;
+    s.twice += hit.found == psx_hdref::Found::two;
+    s.total_ms += ms;
+    s.worst_ms = std::max(s.worst_ms, ms);
+    if (pack->reference_hits.size() >= kMaxReferenceHits) pack->reference_hits.clear();
+    pack->reference_hits.emplace(key, hit);
+}
+
+}  // namespace
+
 extern "C" {
 
 int hd_texture_pack_create(const char* explicit_root,
@@ -1125,6 +1219,7 @@ int hd_texture_pack_create(const char* explicit_root,
             pack->entries.emplace(key, std::move(record));
             pack->texture_hashes.insert(static_cast<uint32_t>(key >> 32));
         }
+        load_references(pack.get());
         update_identity(pack.get());
 
         *out_pack = pack.release();
@@ -1229,7 +1324,7 @@ void hd_texture_pack_get_info(const HdTexturePack* pack,
     out_info->asset_root = pack->asset_root.c_str();
     out_info->replacement_root = pack->replacement_root.c_str();
     out_info->replacement_file_count = pack->replacement_file_count;
-    out_info->unique_key_count = pack->entries.size() - pack->ambiguous_key_count;
+    out_info->unique_key_count = pack->entries.size() - pack->ambiguous_key_count - pack->reference_keys.size();
     out_info->ambiguous_key_count = pack->ambiguous_key_count;
     out_info->logical_mapping_count = pack->logical_mapping_count;
 }
@@ -1372,6 +1467,7 @@ int hd_texture_pack_track_upload(HdTexturePack* pack,
     upload.fragments = physical_fragments(x, y, width_words, height);
     upload.bounds = fragment_bounds(upload.fragments);
     upload_append(pack, std::move(upload));
+    find_piece(pack, hash, words, width_words, height);
     if (out_texture_hash) *out_texture_hash = hash;
     return 1;
 }
@@ -1797,6 +1893,71 @@ int hd_texture_pack_match_area(const HdTexturePack* pack,
     return HD_TEXTURE_LOOKUP_NONE;
 }
 
+int hd_texture_pack_match_pieces(const HdTexturePack* pack,
+                                 uint16_t x,
+                                 uint16_t y,
+                                 uint16_t width_words,
+                                 uint16_t height,
+                                 HdTexturePiece* pieces,
+                                 int capacity) {
+    if (!pack || !pieces || capacity <= 0 || width_words == 0 || height == 0 ||
+        unsigned{x} + width_words > kVramWidth || unsigned{y} + height > kVramHeight)
+        return 0;
+    if (!pack->direct_pictures && pack->references.size() == 0) return 0;
+    const std::vector<Rect> area{Rect{x, y, width_words, height}};
+    std::vector<uint64_t> serials;
+    upload_index_collect(pack, area, &serials);
+    int count = 0;
+    for (const uint64_t serial : serials) {
+        const auto indexed = pack->upload_by_serial.find(serial);
+        if (indexed == pack->upload_by_serial.end()) continue;
+        const Upload& upload = *indexed->second;
+        const EntryRecord* entry = nullptr;
+        unsigned origin_x = 0, origin_y = 0;
+        unsigned source_width = upload.width, source_height = upload.height;
+        const auto record = pack->entries.find(make_key(upload.hash, 0));
+        if (record != pack->entries.end()) {
+            entry = &record->second;
+        } else {
+            const auto hit = pack->reference_hits.find(piece_key(upload.hash, upload.width, upload.height));
+            if (hit == pack->reference_hits.end() || hit->second.found != psx_hdref::Found::one) continue;
+            entry = &pack->entries.at(pack->reference_keys[hit->second.picture]);
+            origin_x = hit->second.x;
+            origin_y = hit->second.y;
+            source_width = pack->references.width(hit->second.picture);
+            source_height = pack->references.height(hit->second.picture);
+        }
+        if (entry->ambiguous) continue;
+        for (const Fragment& fragment : upload.fragments) {
+            const unsigned left = std::max<unsigned>(x, fragment.rect.x);
+            const unsigned top = std::max<unsigned>(y, fragment.rect.y);
+            const unsigned right = std::min<unsigned>(x + width_words, fragment.rect.x + fragment.rect.width);
+            const unsigned bottom = std::min<unsigned>(y + height, fragment.rect.y + fragment.rect.height);
+            if (left >= right || top >= bottom) continue;
+            if (count >= capacity) return count;
+            HdTexturePiece& piece = pieces[count++];
+            std::memset(&piece, 0, sizeof piece);
+            piece.x = static_cast<uint16_t>(left);
+            piece.y = static_cast<uint16_t>(top);
+            piece.width = static_cast<uint16_t>(right - left);
+            piece.height = static_cast<uint16_t>(bottom - top);
+            fill_entry(*entry, &piece.match.entry);
+            piece.match.upload_serial = serial;
+            piece.match.upload_width_words = static_cast<uint16_t>(source_width);
+            piece.match.upload_height = static_cast<uint16_t>(source_height);
+            piece.match.source_word_x = static_cast<uint16_t>(origin_x + fragment.source_x + left - fragment.rect.x);
+            piece.match.source_y = static_cast<uint16_t>(origin_y + fragment.source_y + top - fragment.rect.y);
+        }
+    }
+    return count;
+}
+
+void hd_texture_pack_reference_stats(const HdTexturePack* pack,
+                                     HdTextureReferenceStats* out) {
+    if (!out) return;
+    *out = pack ? pack->reference_stats : HdTextureReferenceStats{};
+}
+
 int hd_texture_pack_copies(const HdTexturePack* pack,
                            uint64_t upload_serial,
                            int rects[][4],
@@ -1875,7 +2036,7 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
             for (const auto& item : pack->decode.items)
                 if (item.second.pinned) r.bytes += item.second.bytes;
             for (const auto& entry : pack->entries) {
-                if (entry.second.ambiguous) continue;
+                if (entry.second.ambiguous || entry.second.palette_hash == HD_TEXTURE_PALETTE_REFERENCE) continue;
                 ++r.requested;
                 const auto it = pack->decode.items.find(entry.first);
                 if (it != pack->decode.items.end() && it->second.pinned) ++r.loaded;
@@ -1886,7 +2047,7 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
                 return -1;
             }
             for (const auto& entry : pack->entries) {
-                if (entry.second.ambiguous) continue;
+                if (entry.second.ambiguous || entry.second.palette_hash == HD_TEXTURE_PALETTE_REFERENCE) continue;
                 const auto it = pack->decode.items.find(entry.first);
                 if (it == pack->decode.items.end() || !it->second.pinned)
                     work_items.emplace_back(entry.first, entry.second.replacement_path);

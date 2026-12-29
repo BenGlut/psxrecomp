@@ -43,6 +43,10 @@ typedef struct GpuHdTextureDiag {
     uint64_t gl_uploads, gl_evictions;
     uint64_t decoded_images, decode_evictions, decoded_bytes;
     uint64_t displayed_pictures;   /* uploads shown in HD without a draw */
+    /* Reference pictures: how many, the uploads looked for in them, found, refused
+     * (of one colour, at places with different surroundings), and the time. */
+    uint64_t reference_pictures, reference_searched, reference_found, reference_flat, reference_twice;
+    double reference_index_ms, reference_worst_ms, reference_total_ms;
 } GpuHdTextureDiag;
 void gpu_hd_textures_get_diag(GpuHdTextureDiag* out);
 void gpu_hd_textures_note_applied(void);
@@ -132,6 +136,14 @@ int gpu_hd_textures_acquire_display(int x, int y, int width, int height,
                                     GpuHdTextureImage* image, uint64_t* serial);
 /* Where whole copies of that upload lie (hd_texture_pack_copies). */
 int gpu_hd_textures_display_copies(uint64_t serial, int rects[][4], int capacity);
+/* Renderer thread: the pieces of pictures with a replacement that VRAM holds in
+ * an area that was just uploaded. Each image's origin is where its area starts
+ * in the picture. Release each image as usual. Returns how many were written. */
+typedef struct GpuHdPiece {
+    int area[4];                   /* x, y, width, height in VRAM */
+    GpuHdTextureImage image;
+} GpuHdPiece;
+int gpu_hd_textures_acquire_pieces(int x, int y, int width, int height, GpuHdPiece* pieces, int capacity);
 void gpu_hd_textures_note_displayed(void);
 
 #ifdef __cplusplus

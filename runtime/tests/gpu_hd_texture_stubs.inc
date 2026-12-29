@@ -24,6 +24,9 @@ int gpu_hd_textures_acquire_display(int x, int y, int width, int height,
     (void)x; (void)y; (void)width; (void)height; (void)serial;
     memset(image, 0, sizeof(*image)); return 0;
 }
+int gpu_hd_textures_acquire_pieces(int x, int y, int width, int height, GpuHdPiece* pieces, int capacity) {
+    (void)x; (void)y; (void)width; (void)height; (void)pieces; (void)capacity; return 0;
+}
 void gpu_hd_textures_note_displayed(void) {}
 void gpu_hd_textures_reset_tracking(void) {}
 void gpu_hd_textures_restage(void) {}

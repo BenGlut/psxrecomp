@@ -11135,16 +11135,18 @@ static void hd_picture_paint(const GpuHdTextureImage *hd, GLuint tex, const int 
 static void hd_show_uploaded_pictures(const DirtyRect *rects, int nrects) {
     if (!s_hd_native_authority) return;
     for (int i = 0; i < nrects; i++) {
-        const int area[4] = {rects[i].x0, rects[i].y0, rects[i].x1 - rects[i].x0 + 1, rects[i].y1 - rects[i].y0 + 1};
-        GpuHdTextureImage hd = {0};
-        uint64_t serial = 0;
-        if (!gpu_hd_textures_acquire_display(area[0], area[1], area[2], area[3], &hd, &serial)) continue;
-        const GLuint tex = hd_gl_texture(&hd);
-        if (tex) {
-            hd_picture_paint(&hd, tex, area, NULL, 0);
-            gpu_hd_textures_note_displayed();
+        /* A rect may hold several uploads, or a part of one: a picture at a time. */
+        GpuHdPiece pieces[64];
+        const int n = gpu_hd_textures_acquire_pieces(rects[i].x0, rects[i].y0, rects[i].x1 - rects[i].x0 + 1,
+                                                     rects[i].y1 - rects[i].y0 + 1, pieces, 64);
+        for (int k = 0; k < n; k++) {
+            const GLuint tex = hd_gl_texture(&pieces[k].image);
+            if (tex) {
+                hd_picture_paint(&pieces[k].image, tex, pieces[k].area, NULL, 0);
+                gpu_hd_textures_note_displayed();
+            }
+            gpu_hd_textures_release_image(&pieces[k].image);
         }
-        gpu_hd_textures_release_image(&hd);
     }
 }
 static void hd_show_display_picture(int x, int y, int w, int h) {

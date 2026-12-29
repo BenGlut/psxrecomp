@@ -33,6 +33,7 @@ constexpr size_t kMaxParts = 64;
  * beyond decodes on demand under the normal budget. */
 constexpr size_t kPreloadMaxBytes = size_t{512} * 1024u * 1024u;
 constexpr unsigned kPreloadThreads = 4;
+constexpr int kMaxPieces = 64;          /* pictures in one uploaded area */
 struct Composition {
     std::vector<uint64_t> signature;
     std::vector<uint8_t> rgba;
@@ -578,6 +579,12 @@ extern "C" void gpu_hd_textures_get_diag(GpuHdTextureDiag* out) {
     out->decoded_bytes = info.decoded_bytes;
     out->dumped_textures = info.queued_dump_count; out->pending_dump_sources = info.pending_dump_sources;
     if (session->beetle) { HdTexturePackInfo beetle_info{}; hd_texture_pack_get_info(session->beetle, &beetle_info); out->replacement_count = beetle_info.unique_key_count; }
+    HdTextureReferenceStats references{};
+    hd_texture_pack_reference_stats(session->beetle, &references);
+    out->reference_pictures = references.pictures; out->reference_searched = references.searched;
+    out->reference_found = references.found; out->reference_flat = references.flat;
+    out->reference_twice = references.twice; out->reference_index_ms = references.index_ms;
+    out->reference_worst_ms = references.worst_ms; out->reference_total_ms = references.total_ms;
     out->replacement_count += info.replacement_count;
     std::string diagnostic = info.diagnostic ? info.diagnostic : "";
     if (!session->dump_error.empty()) {
@@ -1018,6 +1025,31 @@ extern "C" int gpu_hd_textures_acquire_display(int x, int y, int width, int heig
     image->generation = generation; image->lease = lease.release();
     if (serial) *serial = match.upload_serial;
     return 1;
+}
+extern "C" int gpu_hd_textures_acquire_pieces(int x, int y, int width, int height,
+                                              GpuHdPiece* pieces, int capacity) {
+    if (!pieces || !session || !session->beetle || !session->replacements || session->native_preview ||
+        x < 0 || y < 0 || width < 1 || height < 1 || x + width > 1024 || y + height > 512) return 0;
+    HdTexturePiece found[kMaxPieces];
+    const int n = hd_texture_pack_match_pieces(session->beetle, uint16_t(x), uint16_t(y), uint16_t(width),
+                                               uint16_t(height), found, std::min<int>(capacity, kMaxPieces));
+    int count = 0;
+    for (int i = 0; i < n; ++i) {
+        std::unique_ptr<Lease> lease(new (std::nothrow) Lease);
+        GpuHdPiece& piece = pieces[count];
+        piece.image = {};
+        if (!lease || !lease_beetle(found[i].match, &piece.image, true, lease)) { piece.image = {}; continue; }
+        piece.image.source_width = found[i].match.upload_width_words;
+        piece.image.source_height = found[i].match.upload_height;
+        piece.image.origin_u = found[i].match.source_word_x;
+        piece.image.origin_v = found[i].match.source_y;
+        piece.image.alpha_mode = 1;
+        piece.image.generation = generation; piece.image.lease = lease.release();
+        piece.area[0] = found[i].x; piece.area[1] = found[i].y;
+        piece.area[2] = found[i].width; piece.area[3] = found[i].height;
+        ++count;
+    }
+    return count;
 }
 extern "C" int gpu_hd_textures_display_copies(uint64_t serial, int rects[][4], int capacity) {
     return session && session->beetle ? hd_texture_pack_copies(session->beetle, serial, rects, capacity) : 0;

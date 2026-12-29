@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <new>
 #include <sstream>
 #include <string>
@@ -1011,6 +1012,96 @@ void test_bounded_preload(Fixture& fixture) {
 
 } // namespace
 
+/* A replacement that carries the picture's own dots, as a reference picture does. */
+void write_reference_png(const fs::path& path, unsigned width, unsigned height, const std::vector<uint16_t>& dots) {
+    write_test_png(path, width, height);      /* any size: the engine takes it from the chunk */
+    std::ifstream in(path, std::ios::binary);
+    std::vector<uint8_t> png((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    std::vector<uint8_t> data{uint8_t(width), uint8_t(width >> 8), uint8_t(height), uint8_t(height >> 8)};
+    for (const uint16_t dot : dots) { data.push_back(uint8_t(dot)); data.push_back(uint8_t(dot >> 8)); }
+    std::vector<uint8_t> chunk;
+    append_png_chunk(chunk, "psRf", data);
+    png.insert(png.end() - 12, chunk.begin(), chunk.end());        /* before IEND */
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(png.data()), std::streamsize(png.size()));
+}
+void test_reference_pieces() {
+    TempTree temp;
+    const fs::path root = temp.path / "pack", files = root / "Example-texture-replacements";
+    fs::create_directories(files);
+    std::ofstream(root / "Hashes.ini") << "[Textures]\n";
+    write_test_png(files / "00000001-index.png", 16, 16);
+    /* 64 x 32 dots that do not repeat, then: a flat corner, and one square of dots at two places. */
+    std::vector<uint16_t> picture(64 * 32);
+    for (unsigned y = 0; y < 32; ++y)
+        for (unsigned x = 0; x < 64; ++x) picture[y * 64 + x] = uint16_t((x * 977u + y * 7919u + x * y * 31u) & 0x7FFFu);
+    for (unsigned y = 24; y < 32; ++y)
+        for (unsigned x = 0; x < 16; ++x) picture[y * 64 + x] = 0x1234;
+    for (unsigned y = 0; y < 8; ++y)
+        for (unsigned x = 0; x < 8; ++x) picture[(y + 12) * 64 + x + 40] = picture[(y + 12) * 64 + x + 16];
+    write_reference_png(files / "000000b0-fffffffd.png", 64, 32, picture);
+    /* 64 x 24 dots that repeat every 16 across: the places of a piece look the same all round. */
+    std::vector<uint16_t> tiles(64 * 24);
+    for (unsigned y = 0; y < 24; ++y)
+        for (unsigned x = 0; x < 64; ++x) tiles[y * 64 + x] = uint16_t((x % 16) * 251u + y * 1021u + 5u);
+    write_reference_png(files / "000000b1-fffffffd.png", 64, 24, tiles);
+    write_test_png(files / "000000b2-fffffffd.png", 4, 4);          /* no dots: no entry */
+
+    HdTexturePack* pack = open_pack(root);
+    if (!pack) return;
+    const auto piece = [&](const std::vector<uint16_t>& of, unsigned stride, unsigned sx, unsigned sy,
+                           unsigned w, unsigned h, unsigned x, unsigned y, uint16_t mask = 0) {
+        std::vector<uint16_t> words;
+        for (unsigned row = 0; row < h; ++row)
+            for (unsigned col = 0; col < w; ++col) words.push_back(of[(sy + row) * stride + sx + col] | mask);
+        hd_texture_pack_track_upload(pack, uint16_t(x), uint16_t(y), uint16_t(w), uint16_t(h),
+                                     words.data(), words.size(), nullptr);
+    };
+    HdTexturePiece got[8];
+    const auto in = [&](unsigned x, unsigned y, unsigned w, unsigned h) {
+        return hd_texture_pack_match_pieces(pack, uint16_t(x), uint16_t(y), uint16_t(w), uint16_t(h), got, 8);
+    };
+    const auto is = [&](const HdTexturePiece& p, unsigned x, unsigned y, unsigned w, unsigned h,
+                        unsigned sx, unsigned sy, unsigned height) {
+        return p.x == x && p.y == y && p.width == w && p.height == h && p.match.source_word_x == sx &&
+               p.match.source_y == sy && p.match.upload_width_words == 64 && p.match.upload_height == height &&
+               p.match.entry.palette_hash == HD_TEXTURE_PALETTE_REFERENCE;
+    };
+    HdTextureReferenceStats s{};
+    hd_texture_pack_reference_stats(pack, &s);
+    check(s.pictures == 2, "the two pictures are read, the file that is none is left out");
+
+    piece(picture, 64, 9, 3, 16, 8, 100, 50);
+    check(in(100, 50, 16, 8) == 1 && is(got[0], 100, 50, 16, 8, 9, 3, 32), "a piece is found where its dots are");
+    piece(picture, 64, 9, 3, 16, 8, 300, 50, 0x8000);
+    check(in(300, 50, 16, 8) == 1 && is(got[0], 300, 50, 16, 8, 9, 3, 32), "the mask bit is not part of the picture");
+    piece(picture, 64, 0, 0, 16, 8, 200, 0);
+    piece(picture, 64, 33, 21, 16, 8, 216, 0);
+    check(in(200, 0, 32, 8) == 2 && is(got[0], 200, 0, 16, 8, 0, 0, 32) && is(got[1], 216, 0, 16, 8, 33, 21, 32),
+          "two pieces side by side, each with its own place");
+    hd_texture_pack_invalidate(pack, 100, 50, 16, 4);
+    check(in(100, 50, 16, 8) == 1 && is(got[0], 100, 54, 16, 4, 9, 7, 32), "drawn over at the top: what is left");
+
+    piece(picture, 64, 0, 24, 16, 8, 400, 0);
+    check(in(400, 0, 16, 8) == 0, "a piece of one colour says nothing about its place");
+    piece(picture, 64, 16, 12, 8, 8, 420, 0);
+    check(in(420, 0, 8, 8) == 0, "found at two places with different surroundings: native");
+    piece(tiles, 64, 19, 4, 16, 8, 440, 0);
+    check(in(440, 0, 16, 8) == 1 && got[0].match.source_y == 4 && got[0].match.source_word_x % 16 == 3 &&
+              got[0].match.upload_height == 24, "found at places that look the same all round: any of them");
+    std::vector<uint16_t> none(picture);
+    none[5 * 64 + 20] ^= 1;
+    piece(none, 64, 9, 3, 16, 8, 460, 0);
+    check(in(460, 0, 16, 8) == 0, "one dot off: not this picture");
+
+    hd_texture_pack_reference_stats(pack, &s);
+    check(s.searched == 8 && s.found == 5 && s.flat == 1 && s.twice == 1, "each content is looked for once");
+
+    HdTexturePreloadResult r{};
+    hd_texture_pack_preload(pack, 64u * 1024u * 1024u, 1, &r);
+    check(r.requested == 1, "a reference picture is not decoded before a piece of it is shown");
+    hd_texture_pack_destroy(pack);
+}
 int main() {
     test_crc_exact_little_endian();
     test_invalidate_beside_uploads_allocates_nothing();
@@ -1029,6 +1120,7 @@ int main() {
     test_ambiguity_fallback();
     test_bounded_async_decode(fixture);
     test_bounded_preload(fixture);
+    test_reference_pieces();
 
     if (failures) {
         std::fprintf(stderr, "test_hd_texture_pack: %d failure(s)\n", failures);
