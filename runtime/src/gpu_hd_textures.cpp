@@ -202,8 +202,10 @@ bool make_query(uint16_t texpage, uint16_t cx, uint16_t cy, const int limits[4],
     query.vram = native_vram; query.vram_word_count = kVramWords;
     return true;
 }
+/* 0 cutout, 128 see-through, 255 opaque; 254 opaque by a picture named without
+ * ST, which leaves the see-through bit of a semi primitive to the game's texel. */
 uint8_t replacement_class(const uint8_t* pixel, bool semi) {
-    if (!semi) return pixel[3] >= 128 ? 255 : 0;
+    if (!semi) return pixel[3] >= 128 ? 254 : 0;
     if (!(pixel[0] | pixel[1] | pixel[2] | pixel[3])) return 0;
     if (pixel[3] <= 242) return 128;
     return (pixel[0] | pixel[1] | pixel[2]) ? 255 : 0;
