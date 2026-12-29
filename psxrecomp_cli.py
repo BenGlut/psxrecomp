@@ -706,7 +706,7 @@ def _build_recompiler_targets(
                     progress.log(line)
     if proc.returncode != 0:
         raise RuntimeError(
-            f"emitters cmake configure failed (exit {proc.returncode})"
+            _failure(f"emitters cmake configure failed (exit {proc.returncode})", proc, project_root)
         )
 
     jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL") or str(os.cpu_count() or 4)
@@ -722,8 +722,11 @@ def _build_recompiler_targets(
                     progress.log(line)
     if proc.returncode != 0:
         raise RuntimeError(
-            f"recompiler cmake build failed (exit {proc.returncode}) for "
-            + ", ".join(targets)
+            _failure(
+                f"recompiler cmake build failed (exit {proc.returncode}) for " + ", ".join(targets),
+                proc,
+                project_root,
+            )
         )
     if stamp:
         try:
@@ -1880,7 +1883,7 @@ def _cmake_configure(
                 if line.strip():
                     progress.log(line)
     if proc.returncode != 0:
-        raise RuntimeError(f"cmake configure failed (exit {proc.returncode})")
+        raise RuntimeError(_failure(f"cmake configure failed (exit {proc.returncode})", proc, project_root))
 
 
 
@@ -1963,7 +1966,7 @@ def _cmake_build(
                 if line.strip():
                     progress.log(line)
     if proc.returncode != 0:
-        err = f"cmake --build failed (exit {proc.returncode})"
+        err = _failure(f"cmake --build failed (exit {proc.returncode})", proc)
         combined = "\n".join(
             s for s in (proc.stdout or "", proc.stderr or "") if s
         )
@@ -2862,12 +2865,90 @@ def _configure_stdio() -> None:
                 pass
 
 
+# Longest game folder a Windows setup is known to build in, with long paths off (the Windows default). Measured on
+# Windows 11 (GrandTheftAutoRecomp issue 1): 70 characters build, 74 stop in Ninja with "Filename longer than 260
+# characters", under recompiler/build/_deps.
+WINDOWS_FOLDER_MAX = 70
+# Compiler variables other programs leave in Windows. CMake and clang obey them and the compiler test then fails
+# (CFLAGS=/O2 does). The setup brings its own compiler and headers.
+_FOREIGN_BUILD_VARS = (
+    "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH",
+)
+
+
+def windows_folder_problem(root: str, long_paths: bool) -> str:
+    """Why Windows cannot build in *root*, as a plain sentence for the setup window; "" when it can."""
+    if any(c in root for c in "[];"):
+        return (
+            "Windows cannot build in this folder: its path holds [ ] or ; signs. Move the game's folder to a short, "
+            "plain one, such as C:\\Games, and press Generate & rebuild again."
+        )
+    if len(root) > WINDOWS_FOLDER_MAX and not long_paths:
+        return (
+            f"Windows cannot build in this folder: its path is {len(root)} characters long "
+            f"({WINDOWS_FOLDER_MAX} at most). Move the game's folder to a short one, such as C:\\Games, "
+            "and press Generate & rebuild again."
+        )
+    return ""
+
+
+def _windows_long_paths_enabled() -> bool:
+    try:
+        import winreg
+
+        key_name = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_name) as key:
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+def _prepare_windows_build(args: argparse.Namespace) -> str:
+    """For the commands that compile on Windows: drop foreign compiler variables, then say if the folder is bad."""
+    if sys.platform != "win32" or args.command not in ("ensure-emitters", "generate", "rebuild"):
+        return ""
+    for name in _FOREIGN_BUILD_VARS:
+        os.environ.pop(name, None)
+    root = getattr(args, "project_root", None)
+    if not root:
+        config = getattr(args, "config", None)
+        root = Path(config).expanduser().resolve().parent if config else Path.cwd()
+    return windows_folder_problem(str(Path(root).expanduser().resolve()), _windows_long_paths_enabled())
+
+
+def first_error_line(output: str, root: str = "") -> str:
+    """The first line that says what went wrong: the setup window shows one line, not the log."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    found = next((line for line in lines if re.search(r"\berror:", line)), "")
+    if not found:
+        for i, line in enumerate(lines):
+            if line.startswith("CMake Error"):
+                # The message itself is on the lines after "CMake Error at <file> (message):".
+                found = " ".join(lines[i + 1 : i + 3]) or line
+                break
+    if not found:
+        return ""
+    if root:
+        for form in (root, root.replace("\\", "/")):
+            found = found.replace(form, "<game folder>")
+    return found if len(found) <= 300 else found[:140] + " ... " + found[-150:]
+
+
+def _failure(summary: str, proc: subprocess.CompletedProcess, root: Path | str = "") -> str:
+    why = first_error_line((proc.stdout or "") + "\n" + (proc.stderr or ""), str(root))
+    return f"{summary}: {why}" if why else summary
+
+
 def main() -> int:
     _configure_stdio()
     use_utf8_console()
     args = build_parser().parse_args()
     progress = ProgressReporter(json_progress=bool(getattr(args, "json_progress", False)))
     try:
+        problem = _prepare_windows_build(args)
+        if problem:
+            progress.error(problem, code=EXIT_ERROR)
+            return EXIT_ERROR
         return int(args.handler(args, progress))
     except BrokenPipeError:
         return EXIT_ERROR
