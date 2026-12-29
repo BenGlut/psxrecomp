@@ -4526,6 +4526,19 @@ def audit_func_id_delay_slots(func_ids: list, data: bytes,
     return errors + unsupported_errors
 
 
+def lowerable_variants(variants: list, data: bytes, load_addr: int) -> list:
+    """The static variants the native backend can lower.
+
+    Discovery can read data as code; its first word may then decode as a control
+    transfer with another one in the delay slot. The runtime refuses such an
+    identity in a DLL (current_variant_func_ids) and the static audit does too,
+    so it is not dispatched: a real jump there runs interpreted.
+    """
+    return [v for v in variants
+            if not audit_func_id_delay_slots(
+                [(v['addr'], v['crc'], v['ranges'])], data, load_addr)]
+
+
 def overlay_ranges_text(func_ids: list, pair_id: int | None = None,
                         provenance: str | None = None) -> str:
     """Serialize one loader manifest.
@@ -5316,6 +5329,9 @@ def generate_interior_fragment_static(interior: int, data: bytes,
                     'crc': code_crc,
                     'ranges': ranges,
                 })
+        variants = lowerable_variants(variants, data, load_addr)
+        if entry not in {v['addr'] for v in variants}:
+            return None, 'delay-slot-identity: the requested entry cannot be lowered'
         return {
             'src': src,
             'variants': variants,
@@ -8075,6 +8091,11 @@ def _static_capture_job_in_segment(cap, args, toml, forced_interiors,
                     'crc': code_crc,
                     'ranges': ranges,
                 })
+        kept = lowerable_variants(variants, data, load_addr)
+        if len(kept) < len(variants):
+            print(f'  not dispatched: {len(variants) - len(kept)} identities with a '
+                  f'control transfer in a delay slot (run interpreted)')
+            variants = kept
         result['part'] = {
             'src': src,
             'variants': variants,

@@ -5,6 +5,7 @@
 import os
 import pickle
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,15 @@ class StaticSplitTests(unittest.TestCase):
         self.assertEqual(
             audit_aot_cache.static_dispatch_identities(path),
             [(v['addr'], v['crc'], [tuple(r) for r in v['ranges']]) for v in variants])
+
+    def test_data_read_as_code_is_not_dispatched(self):
+        # jr $ra + nop, then two branches back to back (a table read as code).
+        data = struct.pack('<4I', 0x03E00008, 0, 0x1000FFDA, 0x1000FFE1)
+        variants = [{'addr': 0x80100000, 'crc': 1, 'ranges': ((0x00100000, 8),)},
+                    {'addr': 0x80100008, 'crc': 2, 'ranges': ((0x00100008, 8),)}]
+        self.assertEqual(
+            compile_overlays.lowerable_variants(variants, data, 0x80100000),
+            variants[:1])
 
     def test_split_writes_dispatcher_prototypes_and_parts(self):
         parts = [part('ov_a', 'void ov_a_func_80100000(CPUState *cpu) {}',
