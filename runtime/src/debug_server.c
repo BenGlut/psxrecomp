@@ -7661,7 +7661,7 @@ static void handle_spu_voices(int id, const char *json)
             "\"pitch\":\"0x%04X\","
             "\"start\":\"0x%05X\",\"loop\":\"0x%05X\","
             "\"adsr_lo\":\"0x%04X\",\"adsr_hi\":\"0x%04X\","
-            "\"cur_addr\":\"0x%05X\",\"repeat_addr\":\"0x%05X\","
+            "\"cur_addr\":\"0x%05X\",\"repeat_addr\":\"0x%05X\",\"repeat_held\":%d,"
             "\"flags\":\"0x%02X\",\"sample_idx\":%d,\"phase\":\"0x%04X\","
             "\"env\":\"0x%04X\",\"env_phase\":%d,"
             /* Live effective volumes. For a sweeping register (bit 15 set) the
@@ -7675,7 +7675,7 @@ static void handle_spu_voices(int id, const char *json)
             (uint32_t)s.start_lo << 3,
             (uint32_t)s.loop_lo  << 3,
             s.adsr_lo, s.adsr_hi,
-            s.cur_addr, s.repeat_addr,
+            s.cur_addr, s.repeat_addr, s.repeat_held,
             s.last_flags, s.sample_idx, s.phase,
             s.env_level, s.adsr_phase,
             s.vol_cur_l, s.vol_cur_r);

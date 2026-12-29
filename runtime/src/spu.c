@@ -178,6 +178,13 @@ typedef struct {
     int16_t hist1;
     int16_t hist2;
     uint8_t flags;
+    /* The repeat address the program wrote while the voice was playing stays:
+     * later Loop Start blocks do not move it until the next key-on. Without this,
+     * a Loop Start flag left inside streamed data traps the voice in a part of its
+     * buffer, the SPU IRQ address is never reached again and the stream stops
+     * (Myst, Stoneship: the game then waits for it for ever). */
+    uint8_t repeat_held;
+    uint8_t first_block;    /* keyed on, no block read yet: its Loop Start still counts */
 
     /* ADSR envelope state. Stepped once per output sample (44.1 kHz). */
     uint16_t env_level;     /* 0..0x7FFF — applied to raw decoded sample */
@@ -612,7 +619,8 @@ static void decode_block(SpuVoice *v) {
         }
     }
 
-    if (flags & 0x04u) {
+    if (v->first_block) { v->first_block = 0; if (flags & 0x04u) v->repeat_held = 0; }
+    if ((flags & 0x04u) && !v->repeat_held) {
         v->repeat_addr = addr;
         /* The auto-latch updates the guest-visible register too (Beetle
          * spu.cpp:386 + read path 1302): drivers read it back to save
@@ -1069,6 +1077,7 @@ static void key_on(uint32_t mask) {
         v->cur_addr = ((uint32_t)(voice_reg(i, 3) & ~1u) << 3) & (SPU_RAM_SIZE - 1u);
         v->repeat_addr = ((uint32_t)(voice_reg(i, 7) & ~1u) << 3) & (SPU_RAM_SIZE - 1u);
         v->sample_idx = SPU_BLOCK_SAMPLES;
+        v->first_block = 1;
         /* Reset ADSR — KEYON starts envelope at 0 in Attack phase
          * (matches Beetle's PS_SPU::ResetEnvelope). */
         v->env_level = 0;
@@ -1799,6 +1808,7 @@ void spu_write(uint32_t addr, uint32_t value) {
                 /* bit0 ignored (16-byte alignment) — same masking as KEYON. */
                 voices[v].repeat_addr =
                     ((uint32_t)((uint16_t)value & ~1u) << 3) & (SPU_RAM_SIZE - 1u);
+                if (voices[v].active) voices[v].repeat_held = 1;
             }
 
             /* Volume registers feed the sweep envelopes: a direct write
@@ -1933,6 +1943,7 @@ static void spu_get_mix_voice_state(int idx, SpuVoiceState* out) {
     out->loop_lo     = voice_reg(idx, 7);
     out->cur_addr    = v->cur_addr;
     out->repeat_addr = v->repeat_addr;
+    out->repeat_held = v->repeat_held;
     out->last_flags  = v->flags;
     out->sample_idx  = (uint8_t)v->sample_idx;
     out->phase       = (uint16_t)v->phase;
@@ -2051,7 +2062,7 @@ void spu_event_reset(void) {
 
 static int spu_w_voice(PstW *w, int idx) {
     const SpuVoice *v = &voices[idx];
-    if (!pst_w_i32(w, (int32_t)v->active) || !pst_w_u32(w, v->cur_addr) ||
+    if (!pst_w_i32(w, (v->active ? 1 : 0) | (v->repeat_held ? 2 : 0)) || !pst_w_u32(w, v->cur_addr) ||
         !pst_w_u32(w, v->repeat_addr) || !pst_w_u32(w,v->sample_bank) ||
         !pst_w_u32(w,v->pending_bank))
         return 0;
@@ -2078,7 +2089,9 @@ static int spu_r_voice(PstR *r, int idx) {
         !pst_r_u32(r,&v->pending_bank))
         return 0;
     if(v->sample_bank>=SPU_SAMPLE_BANKS || v->pending_bank>=SPU_SAMPLE_BANKS)return 0;
-    v->active = (int)active;
+    v->active = (int)(active & 1);
+    v->repeat_held = (uint8_t)((active >> 1) & 1);
+    v->first_block = 0;
     for (int i = 0; i < SPU_BLOCK_SAMPLES; i++)
         if (!pst_r_i16(r, &v->samples[i])) return 0;
     for (int i = 0; i < 3; i++)
