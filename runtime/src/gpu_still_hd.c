@@ -18,6 +18,9 @@
 #define STILL_MAX_SIDE   1024
 #define STILL_MAX_COUNT  (1u << 20)
 #define STILL_FILE_MAX   (32u * 1024u * 1024u)
+#define SMALL_SLOTS      16             /* frames of the small animations */
+#define SMALL_HINTS      8
+#define SMALL_TRIES      3              /* searches of the screen for one decoded frame */
 
 enum { SLOT_EMPTY, SLOT_WANTED, SLOT_LOADING, SLOT_READY, SLOT_FAILED };
 
@@ -27,6 +30,21 @@ typedef struct Slot {
     uint32_t *original;         /* w * h, ARGB */
     uint32_t *hd;               /* (w * scale) * (h * scale), ARGB */
 } Slot;
+
+/* A frame of a small animation (STILL_HD_FLOATING): the pack does not say where
+ * it sits, it is found on the screen by its own dots. */
+typedef struct Small {
+    int entry;                  /* -1: empty */
+    int px, py, tries;          /* px -1: not found yet */
+    uint64_t used;
+    uint32_t *original, *hd;
+} Small;
+
+static Small s_small[SMALL_SLOTS];
+static struct { int w, h, x, y; } s_hints[SMALL_HINTS];
+static int s_next_hint;
+static uint64_t s_floating_known, s_floating_found;
+static uint32_t s_floating_dots;
 
 static int s_init, s_enabled, s_stopping;
 static char s_root[1024], s_chosen[1024];
@@ -176,6 +194,7 @@ static int load_index(void) {
     s_count = count;
     s_scale = scale;
     for (uint32_t i = 0; i < count; i++) {
+        if (s_entries[i].flags & STILL_HD_FLOATING) continue;
         const uint32_t bytes = (s_entries[i].w + 15u) / 16u * (s_entries[i].coded_h / 16u) * 768u;
         if (bytes > s_picture_bytes) s_picture_bytes = bytes;
     }
@@ -204,6 +223,7 @@ int gpu_still_hd_init(void) {
     }
     if (n < 0 || (size_t)n >= sizeof s_root || !load_index()) return 0;
     for (int i = 0; i < STILL_SLOTS; i++) s_slots[i].entry = -1;
+    for (int i = 0; i < SMALL_SLOTS; i++) s_small[i].entry = -1;
     s_mutex = SDL_CreateMutex();
     s_wake = SDL_CreateCond();
     s_done = SDL_CreateCond();
@@ -228,6 +248,15 @@ void gpu_still_hd_shutdown(void) {
         free(s_slots[i].hd);
     }
     memset(s_slots, 0, sizeof s_slots);
+    for (int i = 0; i < SMALL_SLOTS; i++) {
+        free(s_small[i].original);
+        free(s_small[i].hd);
+    }
+    memset(s_small, 0, sizeof s_small);
+    memset(s_hints, 0, sizeof s_hints);
+    s_next_hint = 0;
+    s_floating_known = s_floating_found = 0;
+    s_floating_dots = 0;
     if (s_done) SDL_DestroyCond(s_done);
     if (s_wake) SDL_DestroyCond(s_wake);
     if (s_mutex) SDL_DestroyMutex(s_mutex);
@@ -281,6 +310,132 @@ static Slot *take_slot(int entry, int *fresh) {
     return slot;
 }
 
+/* The MDEC's macroblocks, which run down columns, as rows of dots. */
+static void dots_of(const StillHdEntry *e, const uint8_t *output, uint32_t *to) {
+    const uint32_t rows = e->coded_h / 16u;
+    for (uint32_t y = 0; y < e->h; y++)
+        for (uint32_t x = 0; x < e->w; x++) {
+            const uint8_t *p = output + (size_t)((x / 16u) * rows + y / 16u) * 768u +
+                               ((y % 16u) * 16u + x % 16u) * 3u;
+            to[y * e->w + x] =
+                0xFF000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+        }
+}
+
+/* Guest thread: a frame of a small animation. Its picture is read here, not by
+ * the worker: it is small, and a frame shown before its HD one would flicker. */
+static void small_decoded(int entry, const uint8_t *output) {
+    const StillHdEntry *e = &s_entries[entry];
+    Small *slot = &s_small[0];
+    SDL_LockMutex(s_mutex);
+    s_floating_known++;
+    for (int i = 0; i < SMALL_SLOTS; i++) {
+        if (s_small[i].entry == entry) { slot = &s_small[i]; break; }
+        if (s_small[i].used < slot->used) slot = &s_small[i];
+    }
+    const int fresh = slot->entry != entry;
+    SDL_UnlockMutex(s_mutex);
+
+    uint32_t *original = NULL, *hd = NULL;
+    if (fresh) {                /* only this thread gives the small slots away */
+        original = (uint32_t *)malloc((size_t)e->w * e->h * sizeof *original);
+        if (original) {
+            dots_of(e, output, original);
+            hd = load_picture(e, s_scale);
+        }
+    }
+
+    SDL_LockMutex(s_mutex);
+    if (fresh) {
+        free(slot->original);
+        free(slot->hd);
+        slot->original = original;
+        slot->hd = hd;
+        slot->entry = original && hd ? entry : -1;
+        slot->px = slot->py = -1;
+        if (hd) s_loads++;
+        else s_failures++;
+    }
+    for (int i = 0; i < SMALL_HINTS && slot->px < 0; i++)
+        if (s_hints[i].w == e->w && s_hints[i].h == e->h) { slot->px = s_hints[i].x; slot->py = s_hints[i].y; }
+    slot->tries = 0;
+    slot->used = ++s_clock;
+    s_generation++;
+    SDL_UnlockMutex(s_mutex);
+}
+
+/* One dot in nine of the frame at (px, py): is at least half of it on screen? */
+static int small_there(const uint32_t *frame, int w, int h, const Small *s, int px, int py) {
+    const StillHdEntry *e = &s_entries[s->entry];
+    if (px < 0 || py < 0 || px + e->w > w || py + e->h > h) return 0;
+    uint32_t same = 0, seen = 0;
+    for (int y = 1; y < e->h; y += 3)
+        for (int x = 1; x < e->w; x += 3, seen++)
+            same += frame[(size_t)(py + y) * (size_t)w + (size_t)(px + x)] == s->original[(size_t)y * e->w + (size_t)x];
+    return seen && same * 2u >= seen;
+}
+
+/* The whole screen, for a frame whose place is not known: eight of its dots
+ * first (two may be under a cursor), then the frame. */
+static int small_search(const uint32_t *frame, int w, int h, Small *s) {
+    const StillHdEntry *e = &s_entries[s->entry];
+    int sx[8], sy[8];
+    for (int i = 0; i < 8; i++) {
+        sx[i] = (int)((2 * (i % 4) + 1) * e->w / 8);
+        sy[i] = (int)((2 * (i / 4) + 1) * e->h / 4);
+        for (int k = 0; k < 8 && sx[i] + 1 < e->w; k++, sx[i]++)     /* a dot unlike its neighbour */
+            if (s->original[(size_t)sy[i] * e->w + (size_t)sx[i]] != s->original[(size_t)sy[i] * e->w + (size_t)sx[i] + 1]) break;
+    }
+    for (int py = 0; py + e->h <= h; py++)
+        for (int px = 0; px + e->w <= w; px++) {
+            int misses = 0;
+            for (int i = 0; i < 8 && misses < 3; i++)
+                misses += frame[(size_t)(py + sy[i]) * (size_t)w + (size_t)(px + sx[i])] !=
+                          s->original[(size_t)sy[i] * e->w + (size_t)sx[i]];
+            if (misses < 3 && small_there(frame, w, h, s, px, py)) {
+                s->px = px; s->py = py;
+                return 1;
+            }
+        }
+    return 0;
+}
+
+/* Under the lock: the small frames on this screen, newest first, one a place. */
+static int small_on_screen(const uint32_t *frame, int w, int h, const Small **on) {
+    Small *order[SMALL_SLOTS];
+    int count = 0, n = 0, searches = 2;
+    for (int i = 0; i < SMALL_SLOTS; i++) {
+        Small *s = &s_small[i];
+        if (s->entry < 0) continue;
+        int k = count++;
+        while (k && order[k - 1]->used < s->used) { order[k] = order[k - 1]; k--; }
+        order[k] = s;
+    }
+    for (int i = 0; i < count; i++) {
+        Small *s = order[i];
+        const StillHdEntry *e = &s_entries[s->entry];
+        int covered = 0;
+        for (int k = 0; k < n; k++) {
+            const StillHdEntry *o = &s_entries[on[k]->entry];
+            covered |= s->px == on[k]->px && s->py == on[k]->py && e->w == o->w && e->h == o->h;
+        }
+        if (covered) continue;
+        if (!small_there(frame, w, h, s, s->px, s->py)) {
+            if (!searches || s->tries >= SMALL_TRIES) continue;
+            searches--;
+            s->tries++;
+            if (!small_search(frame, w, h, s)) continue;
+            s_floating_found++;
+            int at = 0;
+            while (at < SMALL_HINTS && !(s_hints[at].w == e->w && s_hints[at].h == e->h)) at++;
+            if (at == SMALL_HINTS) { at = s_next_hint; s_next_hint = (s_next_hint + 1) % SMALL_HINTS; }
+            s_hints[at].w = e->w; s_hints[at].h = e->h; s_hints[at].x = s->px; s_hints[at].y = s->py;
+        }
+        on[n++] = s;
+    }
+    return n;
+}
+
 void gpu_still_hd_decoded(const uint16_t *input, uint32_t halfwords,
                           const uint8_t *output, uint32_t bytes) {
     if (!s_enabled || !input || !output || !halfwords) return;
@@ -296,19 +451,14 @@ void gpu_still_hd_decoded(const uint16_t *input, uint32_t halfwords,
     const StillHdEntry *e = &s_entries[entry];
     const uint32_t rows = e->coded_h / 16u;
     if (bytes < (uint64_t)((e->w + 15u) / 16u) * rows * 768u) return;
+    if (e->flags & STILL_HD_FLOATING) { small_decoded(entry, output); return; }
 
     SDL_LockMutex(s_mutex);
     s_known++;
     int fresh;
     Slot *slot = take_slot(entry, &fresh);
     if (fresh && slot->original) {
-        for (uint32_t y = 0; y < e->h; y++)
-            for (uint32_t x = 0; x < e->w; x++) {
-                const uint8_t *p = output + (size_t)((x / 16u) * rows + y / 16u) * 768u +
-                                   ((y % 16u) * 16u + x % 16u) * 3u;
-                slot->original[y * e->w + x] =
-                    0xFF000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
-            }
+        dots_of(e, output, slot->original);
         SDL_CondSignal(s_wake);
     }
     s_generation++;
@@ -357,7 +507,7 @@ void gpu_still_hd_state_write(uint8_t *out) {
 void gpu_still_hd_state_read(const uint8_t *data, uint32_t len) {
     if (!s_enabled || !data || len < 8u) return;
     const int entry = find_entry(get32(data), get32(data + 4));
-    if (entry < 0 || len != 8u + (uint32_t)s_entries[entry].w * s_entries[entry].h * 3u) return;
+    if (entry < 0 || (s_entries[entry].flags & STILL_HD_FLOATING) || len != 8u + (uint32_t)s_entries[entry].w * s_entries[entry].h * 3u) return;
     SDL_LockMutex(s_mutex);
     int fresh;
     Slot *slot = take_slot(entry, &fresh);
@@ -418,13 +568,25 @@ static int compose(const uint32_t *frame, int w, int h) {
     }
     if (!n) return 0;
     const int scale = (int)s_scale, out_w = w * scale;
-    uint32_t matched = 0, hd_dots = 0;
+    uint32_t matched = 0, hd_dots = 0, floating = 0;
+    const Small *on[SMALL_SLOTS];
+    const int smalls = small_on_screen(frame, w, h, on);
     for (int y = 0; y < h; y++) {
         uint32_t *out = s_out + (size_t)y * (size_t)scale * (size_t)out_w;
         for (int x = 0; x < w; x++, out += scale) {
             const uint32_t dot = frame[(size_t)y * (size_t)w + (size_t)x];
             const uint32_t *hd = NULL;
             int stride = 0, known = 0;
+            for (int k = 0; k < smalls && !hd; k++) {       /* an animation lies over its view */
+                const StillHdEntry *e = &s_entries[on[k]->entry];
+                const int px = x - on[k]->px, py = y - on[k]->py;
+                if (px < 0 || py < 0 || px >= e->w || py >= e->h ||
+                    on[k]->original[(size_t)py * e->w + (size_t)px] != dot) continue;
+                known = 1;
+                floating++;
+                stride = e->w * scale;
+                hd = on[k]->hd + (size_t)py * (size_t)scale * (size_t)stride + (size_t)px * (size_t)scale;
+            }
             for (int k = 0; k < n && !hd; k++) {
                 const StillHdEntry *e = &s_entries[order[k]->entry];
                 const int px = x - e->x, py = y - s_origin - e->y;
@@ -449,6 +611,7 @@ static int compose(const uint32_t *frame, int w, int h) {
     }
     s_matched_dots = matched;
     s_hd_dots = hd_dots;
+    s_floating_dots = floating;
     /* Another 24-bit screen (a movie) may share a few dots with a picture seen
      * before: a picture is on screen only when at least half of it matches. */
     const StillHdEntry *newest = &s_entries[order[0]->entry];
@@ -503,11 +666,13 @@ int gpu_still_hd_debug_json(char *out, size_t cap) {
     if (s_mutex) SDL_LockMutex(s_mutex);
     const int n = snprintf(out, cap,
         "\"enabled\":%d,\"pictures\":%u,\"scale\":%u,\"known_decodes\":%llu,\"loaded\":%llu,"
-        "\"failed\":%llu,\"frames\":%llu,\"presented_hd\":%llu,\"missed_pictures\":%llu,\"matched_dots\":%u,\"hd_dots\":%u,\"frame\":[%d,%d]",
+        "\"failed\":%llu,\"frames\":%llu,\"presented_hd\":%llu,\"missed_pictures\":%llu,\"matched_dots\":%u,\"hd_dots\":%u,\"frame\":[%d,%d],"
+        "\"small_decodes\":%llu,\"small_found\":%llu,\"small_dots\":%u",
         s_enabled, (unsigned)s_count, (unsigned)s_scale, (unsigned long long)s_known,
         (unsigned long long)s_loads, (unsigned long long)s_failures, (unsigned long long)s_frames,
         (unsigned long long)s_composed, (unsigned long long)s_missed,
-        (unsigned)s_matched_dots, (unsigned)s_hd_dots, s_frame_w, s_frame_h);
+        (unsigned)s_matched_dots, (unsigned)s_hd_dots, s_frame_w, s_frame_h,
+        (unsigned long long)s_floating_known, (unsigned long long)s_floating_found, (unsigned)s_floating_dots);
     if (s_mutex) SDL_UnlockMutex(s_mutex);
     return n;
 }

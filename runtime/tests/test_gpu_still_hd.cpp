@@ -128,6 +128,52 @@ void check_output(const std::vector<uint32_t> &f, const StillHdImage &out,
         }
 }
 
+// A frame of a small animation: the pack knows it but not where it sits.
+constexpr int SW = 18, SH = 14, SX = 35, SY = 21;
+
+Picture make_small(unsigned id) {
+    Picture p;
+    for (unsigned i = 0; i < 11; i++) p.words.push_back((uint16_t)(7000 + id * 100 + i));
+    p.dots.resize(SW * SH);
+    p.output.assign((size_t)((SW + 15) / 16) * 768, 0);
+    for (int y = 0; y < SH; y++)
+        for (int x = 0; x < SW; x++) {
+            p.dots[y * SW + x] = argb(250 - id, (unsigned)x * 13, (unsigned)y * 17);
+            uint8_t *d = &p.output[(size_t)(x / 16) * 768 + (y * 16 + x % 16) * 3];
+            d[0] = (uint8_t)(p.dots[y * SW + x] >> 16);
+            d[1] = (uint8_t)(p.dots[y * SW + x] >> 8);
+            d[2] = (uint8_t)p.dots[y * SW + x];
+        }
+    p.hd.resize((size_t)SW * SCALE * SH * SCALE);
+    for (int y = 0; y < SH * SCALE; y++)
+        for (int x = 0; x < SW * SCALE; x++)
+            p.hd[(size_t)y * SW * SCALE + x] = argb(7 + id, (unsigned)x * 5, (unsigned)y * 7);
+    return p;
+}
+
+// The small frame pasted at (px, py), the cursor still on top.
+std::vector<uint32_t> paste(std::vector<uint32_t> f, const Picture &p, int px, int py) {
+    for (int y = 0; y < SH; y++)
+        for (int x = 0; x < SW; x++)
+            if (!cursor(px + x, py + y)) f[(size_t)(py + y) * FW + px + x] = p.dots[y * SW + x];
+    return f;
+}
+
+void check_small(const std::vector<uint32_t> &f, const StillHdImage &out, const Picture &p,
+                 int px, int py, const std::string &what) {
+    for (int y = 0; y < SH; y++)
+        for (int x = 0; x < SW; x++) {
+            if (f[(size_t)(py + y) * FW + px + x] != p.dots[y * SW + x]) continue;
+            for (int by = 0; by < SCALE; by++)
+                for (int bx = 0; bx < SCALE; bx++) {
+                    checked++;
+                    check(out.argb[(size_t)((py + y) * SCALE + by) * out.w + (px + x) * SCALE + bx] ==
+                              p.hd[(size_t)(y * SCALE + by) * SW * SCALE + x * SCALE + bx],
+                          what + ": dot " + std::to_string(x) + "," + std::to_string(y));
+                }
+        }
+}
+
 void set_dir(const std::string &dir) {
 #ifdef _WIN32
     _putenv_s("PSX_STILL_HD_DIR", dir.c_str());
@@ -162,6 +208,25 @@ int main() {
         std::snprintf(name, sizeof name, "%05u.png", image++);
         FILE *f = std::fopen((root / "img" / name).string().c_str(), "wb");
         check(f && png_write_rgba(f, rgba.data(), W * SCALE, H * SCALE), "write an HD picture");
+        if (f) std::fclose(f);
+    }
+    const Picture one = make_small(0), two = make_small(1);
+    for (const Picture *p : { &one, &two }) {
+        StillHdEntry e{};
+        e.crc = (uint32_t)crc32(0, (const Bytef *)p->words.data(), (uInt)p->words.size() * 2);
+        e.halfwords = (uint32_t)p->words.size();
+        e.image = image;
+        e.w = SW; e.h = SH; e.coded_h = 16; e.flags = STILL_HD_FLOATING;
+        entries.push_back(e);
+        std::vector<uint8_t> rgba;
+        for (uint32_t c : p->hd) {
+            rgba.push_back((uint8_t)(c >> 16)); rgba.push_back((uint8_t)(c >> 8));
+            rgba.push_back((uint8_t)c); rgba.push_back(255);
+        }
+        char name[32];
+        std::snprintf(name, sizeof name, "%05u.png", image++);
+        FILE *f = std::fopen((root / "img" / name).string().c_str(), "wb");
+        check(f && png_write_rgba(f, rgba.data(), SW * SCALE, SH * SCALE), "write a small HD picture");
         if (f) std::fclose(f);
     }
     std::sort(entries.begin(), entries.end(), [](const StillHdEntry &l, const StillHdEntry &r) {
@@ -229,6 +294,29 @@ int main() {
     f = frame(b, a, 40);
     check(gpu_still_hd_compose(f.data(), FW, FH, &out), "the way back is shown");
     check_output(f, out, a, &b, "dissolve back");
+
+    // A small animation whose frames are in the pack: found on the screen, frame
+    // after frame, and drawn in HD over the view; elsewhere the view's rule holds.
+    for (const Picture *p : { &one, &two, &one }) {
+        decode(*p);
+        const auto g = paste(frame(a, a, 0), *p, SX, SY);
+        check(gpu_still_hd_compose(g.data(), FW, FH, &out), "a view with a small frame is shown");
+        check_small(g, out, *p, SX, SY, "small frame");
+        check(out.argb[(size_t)((Y + 2) * SCALE) * out.w + (X + 2) * SCALE] ==
+                  a.hd[(size_t)(2 * SCALE) * W * SCALE + 2 * SCALE], "the view around it");
+    }
+    decode(two);                                        // it moved: looked for again
+    auto moved = paste(frame(a, a, 0), two, SX - 9, SY + 6);
+    check(gpu_still_hd_compose(moved.data(), FW, FH, &out), "a moved small frame is shown");
+    check_small(moved, out, two, SX - 9, SY + 6, "moved small frame");
+    check(gpu_still_hd_state_bytes() == 8u + W * H * 3u, "the state holds the view, not the frame");
+    decode(a);
+    gpu_still_hd_flush();
+    f = frame(a, a, 0);
+    check(gpu_still_hd_compose(f.data(), FW, FH, &out), "the animation gone");
+    check_output(f, out, a, &b, "after the animation");
+    f = frame(b, a, 40);
+    check(gpu_still_hd_compose(f.data(), FW, FH, &out), "back to the dissolve");
 
     // A taller frame with the display area further down (PAL).
     constexpr int DOWN = 9;

@@ -18,6 +18,8 @@
  * pictures, a cursor or a small animation on top of one stay where the game put
  * them.
  *
+ * A small animation can have its frames in the pack too (STILL_HD_FLOATING).
+ *
  * Presentation only: guest memory, timing and sound are untouched. No pack: no
  * effect, and the MDEC is not even watched.
  */
@@ -35,8 +37,12 @@ typedef struct StillHdEntry {
     uint16_t w, h;          /* picture shown */
     uint16_t coded_h;       /* decoded height: macroblocks run down columns */
     int16_t x, y;           /* where the picture sits in the display area */
-    uint16_t reserved;
+    uint16_t flags;         /* STILL_HD_FLOATING */
 } StillHdEntry;
+
+/* A frame of a small animation: (x, y) are not used, the frame is found on the
+ * screen by its own dots, and it lies over the picture around it. */
+#define STILL_HD_FLOATING 1u
 
 typedef struct StillHdImage {
     const uint32_t *argb;   /* 0xAARRGGBB, valid until the next call */
