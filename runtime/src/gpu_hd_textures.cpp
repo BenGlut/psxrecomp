@@ -1,4 +1,5 @@
 #include "psx_path_utf8.h"
+#include "composition_cache.h"
 #include "gpu_hd_textures.h"
 #include "gpu_gl_renderer.h"
 #include "hd_texture_pack.h"
@@ -22,10 +23,14 @@
 
 namespace {
 constexpr size_t kVramWords = 1024u * 512u;
+/* What one view asks for must fit, or the least recently used rule rebuilds
+ * it all at every picture: Tomb Raider III's worst second asked for 561
+ * compositions, 32 MiB (first level, DualPass HD pack, 2026-12-29). */
 constexpr size_t kCompositionBudget = 64u * 1024u * 1024u;
-/* A tiled scene can use dozens of small compositions per frame. The byte
- * budget bounds memory; a sixteen-entry limit thrashed below that budget. */
-constexpr size_t kCompositionCount = 256;
+/* A tiled scene can use hundreds of small compositions per frame. The byte
+ * budget above bounds memory; a limit of sixteen, then of 256 entries,
+ * thrashed below that budget. The count only guards against endless ones. */
+constexpr size_t kCompositionCount = 4096;
 constexpr uint32_t kCompositionDimension = 8192;
 constexpr size_t kMaxParts = 64;
 /* Elective full preload of an installed pack: at most this much pixel storage
@@ -33,13 +38,7 @@ constexpr size_t kMaxParts = 64;
  * beyond decodes on demand under the normal budget. */
 constexpr size_t kPreloadMaxBytes = size_t{512} * 1024u * 1024u;
 constexpr unsigned kPreloadThreads = 4;
-struct Composition {
-    std::vector<uint64_t> signature;
-    std::vector<uint8_t> rgba;
-    uint32_t width = 0, height = 0;
-    uint64_t cache_key = 0, last_use = 0;
-    uint64_t ready_mask = 0;
-};
+using psx_hd::Composition;
 const uint16_t* native_vram = nullptr;
 
 /* VRAM rectangles that held a texture the pack replaces, so that it can be
@@ -136,9 +135,7 @@ struct Session {
     bool dump = false;
     bool dump_failed = false;
     bool copy_pending = false;
-    std::vector<std::shared_ptr<Composition>> compositions;
-    size_t composition_bytes = 0;
-    uint64_t composition_clock = 0;
+    psx_hd::CompositionCache compositions{kCompositionBudget, kCompositionCount};
     std::string dump_error;
     std::deque<std::string> diagnostics;
     /* CRC-32 packs only. VRAM copies have a list of their own: a game that
@@ -275,20 +272,9 @@ std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
     return signature;
 }
 std::shared_ptr<Composition> find_composition(const std::vector<uint64_t>& signature, uint64_t ready_mask) {
-    for (auto& cached : session->compositions)
-        if (cached->ready_mask == ready_mask && cached->signature == signature) {
-            ++session->diag.composition_hits;
-            cached->last_use = ++session->composition_clock; return cached;
-        }
-    return {};
-}
-void make_composition_room(size_t bytes) {
-    while (!session->compositions.empty() && (session->compositions.size() >= kCompositionCount ||
-           session->composition_bytes + bytes > kCompositionBudget)) {
-        auto oldest = std::min_element(session->compositions.begin(), session->compositions.end(),
-            [](const auto& a, const auto& b) { return a->last_use < b->last_use; });
-        session->composition_bytes -= (*oldest)->rgba.size(); session->compositions.erase(oldest);
-    }
+    auto cached = session->compositions.find(signature, ready_mask);
+    if (cached) ++session->diag.composition_hits;
+    return cached;
 }
 std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     const std::array<HashedTextureMatch,kMaxParts>& matches, const DecodedParts& decoded, size_t count,
@@ -314,7 +300,7 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     const uint32_t width = static_cast<uint32_t>(wanted_width), height = static_cast<uint32_t>(wanted_height);
     const size_t bytes = static_cast<size_t>(width) * height * 4u;
     if (bytes > kCompositionBudget) return {};
-    make_composition_room(bytes);
+    session->compositions.make_room(bytes);
     auto result = std::make_shared<Composition>();
     result->signature = std::move(signature); result->width = width; result->height = height;
     result->ready_mask = ready_mask;
@@ -349,8 +335,7 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     ++session->diag.composition_builds;
     session->diag.composition_pixels += static_cast<uint64_t>(width) * height;
     result->cache_key = (UINT64_C(1) << 63) | ++composition_serial;
-    result->last_use = ++session->composition_clock;
-    session->compositions.push_back(result); session->composition_bytes += bytes;
+    session->compositions.insert(result);
     return result;
 }
 bool dumps_suppressed = false;
@@ -572,6 +557,13 @@ extern "C" void gpu_hd_textures_get_diag(GpuHdTextureDiag* out) {
     out->root = session->root.c_str(); out->active = gpu_hd_textures_active();
     out->replacements = session->replacements; out->dump = session->dump && !session->dump_failed;
     out->format = session->beetle ? 1 : 2;
+    size_t used = 0, used_bytes = 0;
+    session->compositions.used_since_last(&used, &used_bytes);
+    out->composition_kept = session->compositions.size();
+    out->composition_bytes = session->compositions.bytes();
+    out->composition_dropped = session->compositions.dropped();
+    out->composition_used = used;
+    out->composition_used_bytes = used_bytes;
     HashedTexturePackInfo info{}; hashed_texture_pack_get_info(session->hashed, &info);
     out->decoded_images = info.decoded_images;
     out->decode_evictions = info.decode_evictions;
@@ -611,7 +603,7 @@ extern "C" void gpu_hd_textures_set_vram(const uint16_t* vram) {
 extern "C" void gpu_hd_textures_reset_tracking(void) {
     if (!session) return;
     gl_renderer_clear_hd_texture_cache();
-    session->compositions.clear(); session->composition_bytes = 0;
+    session->compositions.clear();
     session->copy_pending = false;
     hd_texture_pack_reset_tracking(session->beetle);
     hashed_texture_pack_reset_tracking(session->hashed);
@@ -868,11 +860,7 @@ static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart*
     lease.composition = find_composition(signature, UINT64_MAX);
     if (!lease.composition) {
         /* A bare line the game keeps rewriting must not cost a picture a frame. */
-        size_t versions = 0;
-        for (const auto& old : session->compositions)
-            versions += bare_last_line && old->signature.size() == signature.size() &&
-                        std::equal(signature.begin(), signature.begin() + same_parts, old->signature.begin());
-        if (versions >= 4) return 0;
+        if (bare_last_line && session->compositions.versions(signature, same_parts) >= 4) return 0;
         bool ready = true;
         for (size_t i = 0; i < count; ++i)
             ready = hd_texture_pack_request_decode(session->beetle, parts[i].entry.texture_hash,
@@ -931,13 +919,12 @@ static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart*
         }
         result->signature = std::move(signature);
         result->ready_mask = UINT64_MAX;
-        make_composition_room(result->rgba.size());
+        result->version_words = bare_last_line ? same_parts : 0;
+        session->compositions.make_room(result->rgba.size());
         ++session->diag.composition_builds;
         session->diag.composition_pixels += static_cast<uint64_t>(result->width) * result->height;
         result->cache_key = (UINT64_C(1) << 63) | ++composition_serial;
-        result->last_use = ++session->composition_clock;
-        session->compositions.push_back(result);
-        session->composition_bytes += result->rgba.size();
+        session->compositions.insert(result);
         lease.composition = std::move(result);
     }
     const auto& composed = *lease.composition;

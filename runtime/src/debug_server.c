@@ -11327,6 +11327,8 @@ static void handle_hd_textures(int id, const char *json)
              "\"displayed_pictures\":%llu,"
              "\"gl_uploads\":%llu,\"gl_evictions\":%llu,"
              "\"decoded_images\":%llu,\"decode_evictions\":%llu,\"decoded_bytes\":%llu,"
+             "\"composition_kept\":%llu,\"composition_bytes\":%llu,\"composition_dropped\":%llu,"
+             "\"composition_used\":%llu,\"composition_used_bytes\":%llu,"
              "\"diagnostic\":\"%s\"}",
              id, root_json, info.active ? "true" : "false",
              info.replacements ? "true" : "false", info.dump ? "true" : "false", info.format,
@@ -11343,7 +11345,11 @@ static void handle_hd_textures(int id, const char *json)
              (unsigned long long)info.displayed_pictures,
              (unsigned long long)info.gl_uploads, (unsigned long long)info.gl_evictions,
              (unsigned long long)info.decoded_images, (unsigned long long)info.decode_evictions,
-             (unsigned long long)info.decoded_bytes, diagnostic_json);
+             (unsigned long long)info.decoded_bytes,
+             (unsigned long long)info.composition_kept, (unsigned long long)info.composition_bytes,
+             (unsigned long long)info.composition_dropped,
+             (unsigned long long)info.composition_used, (unsigned long long)info.composition_used_bytes,
+             diagnostic_json);
 }
 
 /* Dynamic internal resolution ([video] dynamic_resolution; docs/TCP_COMMANDS.md).
