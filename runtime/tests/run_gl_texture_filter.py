@@ -101,6 +101,7 @@ def main():
             (pack/'mixed'/'replacements').mkdir(parents=True,exist_ok=True)
             (pack/'installed'/'replacements').mkdir(parents=True,exist_ok=True)
             (pack/'displayed'/'replacements').mkdir(parents=True,exist_ok=True)
+            (pack/'copied'/'replacements').mkdir(parents=True,exist_ok=True)
             (pack/'beetle-fallback'/'demo-texture-replacements').mkdir(parents=True,exist_ok=True)
             for name in ('one','two'): (pack/'two-packs'/(name+'-texture-replacements')).mkdir(parents=True,exist_ok=True)
             (pack/'two-packs'/'Hashes.ini').touch()
