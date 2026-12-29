@@ -35,6 +35,11 @@ enum HdTextureLookupStatus {
  * instead of "-index" (a page holding both 16- and 256-colour artwork reads as
  * noise in the other depth). Without it, 8-bit draws use "-index" as before. */
 #define HD_TEXTURE_PALETTE_INDEXED8 0xFFFFFFFEu
+/* TTTTTTTT-fffffffd.png: the replacement of a reference picture, one that
+ * uploads are looked for in. It carries the picture's own dots in a chunk
+ * "psRf" before IEND: width and height as 16-bit numbers, then the 16-bit dots
+ * row after row, all little-endian. T is any number that names it. */
+#define HD_TEXTURE_PALETTE_REFERENCE 0xFFFFFFFDu
 
 typedef struct HdTexturePackInfo {
     const char* asset_root;       /* valid until hd_texture_pack_destroy */
@@ -78,6 +83,22 @@ typedef struct HdTextureMatch {
     uint16_t source_word_x; /* first queried word within the original upload */
     uint16_t source_y;
 } HdTextureMatch;
+
+/* A rectangle of VRAM that holds a part of one picture: the picture is
+ * match.upload_width_words x match.upload_height native dots, and the rectangle
+ * starts at (match.source_word_x, match.source_y) in it. */
+typedef struct HdTexturePiece {
+    uint16_t x, y, width, height;
+    HdTextureMatch match;
+} HdTexturePiece;
+
+/* The search of uploads in the reference pictures, since the pack was opened. */
+typedef struct HdTextureReferenceStats {
+    unsigned pictures;
+    unsigned long long searched, found, flat, twice; /* twice: at places with different surroundings */
+    double index_ms;                                 /* reading and indexing, at the opening */
+    double worst_ms, total_ms;                       /* of the searches */
+} HdTextureReferenceStats;
 
 /* explicit_root wins. When it is NULL/empty, PSXRECOMP_HD_TEXTURE_ROOT is
  * consulted. Accepts either:
@@ -213,6 +234,19 @@ int hd_texture_pack_match_area(const HdTexturePack* pack,
                                uint16_t width_words,
                                uint16_t height,
                                HdTextureMatch* out_match);
+/* The pieces of pictures that VRAM holds inside an area, from 16bpp uploads
+ * with a replacement and from uploads found in a reference picture. A piece is
+ * what is left of its upload there. Returns how many were written. */
+int hd_texture_pack_match_pieces(const HdTexturePack* pack,
+                                 uint16_t x,
+                                 uint16_t y,
+                                 uint16_t width_words,
+                                 uint16_t height,
+                                 HdTexturePiece* pieces,
+                                 int capacity);
+void hd_texture_pack_reference_stats(const HdTexturePack* pack,
+                                     HdTextureReferenceStats* out);
+
 /* The places (x, y, width, height) that still hold a whole copy of that upload,
  * itself included: a game sends such a picture to each of its display buffers. */
 int hd_texture_pack_copies(const HdTexturePack* pack,
