@@ -141,8 +141,8 @@ bool query_rect(const HdTextureDrawQuery* q, Rect& r) {
         q->page_x >= 1024 || q->page_x % 64 || q->page_y > 256 || q->page_y % 256)
         return false;
     const unsigned ppw = expansion(q->depth);
-    /* A page that wraps in X is outside the initial safe subset. */
-    if (q->page_x + 256 / ppw > 1024) return false;
+    /* A page may stand past the right edge of VRAM (x 960 in 8 bits, as Crash Bandicoot does): only the texels the draw
+     * reads must stay inside, which valid_rect() asks below. A draw whose texels wrap stays original. */
     r = {q->page_x + q->u_first / ppw, unsigned(q->page_y) + q->v_first,
          unsigned(q->u_last / ppw - q->u_first / ppw + 1),
          unsigned(q->v_last - q->v_first + 1)};
