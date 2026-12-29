@@ -39,7 +39,7 @@ class FakePipeline:
 class RunAotStaticTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         (self.root / 'disc').mkdir()
         self.cue = self.root / 'disc' / 'game.cue'
         self.cue.write_text('FILE "game.bin" BINARY\n')
@@ -222,7 +222,7 @@ class GenerateWiringTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         (self.root / 'disc').mkdir()
         (self.root / 'disc' / 'GAME_000.00').write_bytes(b'PS-X EXE')
         self.cue = self.root / 'disc' / 'game.cue'
@@ -240,7 +240,7 @@ class GenerateWiringTest(unittest.TestCase):
         args = argparse.Namespace(
             config=str(self.root / 'game.toml'), project_root=str(self.root), disc=str(self.cue),
             skip_hash_check=False, force_prepare=False, gen_marker='', force_emitters=False,
-            no_toolchain_download=True, bios='', force_bios=False, force_aot_static=True,
+            no_toolchain_download=True, bios='', force_bios=False, runtime_build='', force_aot_static=True,
             no_aot_static=False)
         progress = mock.Mock()
         events = []
