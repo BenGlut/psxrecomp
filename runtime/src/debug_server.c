@@ -10224,13 +10224,14 @@ static void handle_host_button(int id, const char *json)
     send_fmt("{\"id\":%d,\"ok\":%s}", id, ok ? "true" : "false");
 }
 
-/* host_mouse x=<pt> y=<pt> [wheel=<steps>]: click (or scroll) at a window point. */
-extern int psx_debug_push_host_mouse(float x, float y, int wheel);
+/* host_mouse x=<pt> y=<pt> [wheel=<steps>] [right=1]: click (or scroll) at a window point. */
+extern int psx_debug_push_host_mouse(float x, float y, int wheel, int right);
 static void handle_host_mouse(int id, const char *json)
 {
     int ok = psx_debug_push_host_mouse((float)json_get_int(json, "x", 0),
                                        (float)json_get_int(json, "y", 0),
-                                       json_get_int(json, "wheel", 0));
+                                       json_get_int(json, "wheel", 0),
+                                       json_get_int(json, "right", 0));
     send_fmt("{\"id\":%d,\"ok\":%s}", id, ok ? "true" : "false");
 }
 
