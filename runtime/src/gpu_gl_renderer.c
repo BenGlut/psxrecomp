@@ -1198,6 +1198,41 @@ static int rect_intersects(const DirtyRect *r, int x0, int y0, int x1, int y1) {
     return !(x1 < r->x0 || x0 > r->x1 || y1 < r->y0 || y0 > r->y1);
 }
 
+/* What of s_pack_dirty was really drawn. A textured draw copies the picture back
+ * to the raw mirror only when it can read one of these: their union alone made
+ * an effect that redraws the picture from itself, strip by strip, copy before
+ * every strip. A full list grows one of its rects: more copies, never fewer. */
+#define PACK_PARTS 64
+static DirtyRect s_pack_part[PACK_PARTS];
+static int s_pack_nparts;
+static void pack_dirty_reset(void) { rect_clear(&s_pack_dirty); s_pack_nparts = 0; }
+static void pack_dirty_add(int x0, int y0, int x1, int y1) {
+    DirtyRect r = {0}; rect_add(&r, x0, y0, x1, y1);        /* clipped to VRAM */
+    if (!r.set) return;
+    rect_add(&s_pack_dirty, r.x0, r.y0, r.x1, r.y1);
+    int best = 0, best_growth = 0;
+    for (int i = 0; i < s_pack_nparts; i++) {
+        DirtyRect *p = &s_pack_part[i], u = *p;
+        rect_add(&u, r.x0, r.y0, r.x1, r.y1);
+        /* what the two rects' bounding box covers beyond the older one */
+        int growth = (u.x1 - u.x0 + 1) * (u.y1 - u.y0 + 1) - (p->x1 - p->x0 + 1) * (p->y1 - p->y0 + 1);
+        /* inside it, or an exact extension: the merge adds no pixel nobody drew */
+        if (!growth ||
+            (r.x0 == p->x0 && r.x1 == p->x1 && r.y0 <= p->y1 + 1 && r.y1 >= p->y0 - 1) ||
+            (r.y0 == p->y0 && r.y1 == p->y1 && r.x0 <= p->x1 + 1 && r.x1 >= p->x0 - 1)) {
+            *p = u; return;
+        }
+        if (!i || growth < best_growth) { best = i; best_growth = growth; }
+    }
+    if (s_pack_nparts < PACK_PARTS) { s_pack_part[s_pack_nparts++] = r; return; }
+    rect_add(&s_pack_part[best], r.x0, r.y0, r.x1, r.y1);
+}
+static int pack_dirty_hit(int x0, int y0, int x1, int y1) {
+    for (int i = 0; i < s_pack_nparts; i++)
+        if (rect_intersects(&s_pack_part[i], x0, y0, x1, y1)) return 1;
+    return 0;
+}
+
 /* ---- exact pending-upload rect list (see s_up_rects comment) ------------- */
 static void flush_cpu_upload(void);   /* fwd: overflow flushes then re-adds */
 
@@ -3425,7 +3460,7 @@ static void pack_flush(void) {
     int x = s_pack_dirty.x0, y = s_pack_dirty.y0;
     int w = s_pack_dirty.x1 - s_pack_dirty.x0 + 1;
     int h = s_pack_dirty.y1 - s_pack_dirty.y0 + 1;
-    rect_clear(&s_pack_dirty);
+    pack_dirty_reset();
     coh_record(GL_COH_PACK, x, y, x + w - 1, y + h - 1);
 
     if (s_hd_native_authority) {
@@ -3479,21 +3514,19 @@ static void pack_flush(void) {
     ++s_pgpu_raw_epoch;
 }
 
-/* Make sure the raw mirror is current for a textured draw that samples the
- * given texture page / CLUT. */
-static void flush_pack_if_sampling(int tpage_x, int tpage_y, int depth,
+/* Make sure the raw mirror is current for a textured draw that reads the
+ * texels x0..x1, y0..y1 (VRAM halfwords and rows; x0 < 0: none) and its CLUT. */
+static void flush_pack_if_sampling(int x0, int y0, int x1, int y1, int depth,
                                    int clut_x, int clut_y) {
     if (!s_pack_dirty.set) return;
-    int page_w = depth == 0 ? 64 : depth == 1 ? 128 : 256;  /* VRAM columns */
-    if (tpage_x >= 0 && rect_intersects(&s_pack_dirty, tpage_x, tpage_y,
-                        tpage_x + page_w - 1, tpage_y + 255)) {
+    if (x0 >= 0 && pack_dirty_hit(x0, y0, x1, y1)) {
         flush_flat_batch();
         flush_tex_batch();   /* queued draws are part of s_pack_dirty — realise them before packing */
         pack_flush(); return;
     }
     if (depth <= 1) {
         int n = depth == 0 ? 16 : 256;
-        if (rect_intersects(&s_pack_dirty, clut_x, clut_y, clut_x + n - 1, clut_y)) {
+        if (pack_dirty_hit(clut_x, clut_y, clut_x + n - 1, clut_y)) {
             flush_flat_batch();
             flush_tex_batch();
             pack_flush();
@@ -3577,7 +3610,7 @@ static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured, f
     if (y0 < s_area_y1) y0 = s_area_y1;
     if (x1 > s_area_x2) x1 = s_area_x2;
     if (y1 > s_area_y2) y1 = s_area_y2;
-    rect_add(&s_pack_dirty, x0, y0, x1, y1);
+    pack_dirty_add(x0, y0, x1, y1);
     if (s_out_scale > 1) rect_add(&s_stencil_stale, x0, y0, x1, y1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, x0, y0, x1, y1);
     /* Dual-raster keeps CPU current via SW writes — do not mark GPU-ahead. */
@@ -5314,10 +5347,20 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     int depth  = (texpage >> 7) & 3; if (depth > 2) depth = 2;
 
     flush_cpu_upload();   /* if a CPU->VRAM upload is pending it flushes the batch first */
-    if (!s_selected_bank_tex)
-        flush_pack_if_sampling(base_x, base_y, depth, clut_x, clut_y);
+    if (!s_selected_bank_tex) {
+        /* The whole page, unless the shader clamps to the primitive's own uv
+         * bounds: no texture window, point sampling. */
+        int sx0 = base_x, sy0 = base_y, sx1 = base_x + (64 << depth) - 1, sy1 = base_y + 255;
+        if (!filter && !(s_tw_mask_x | s_tw_mask_y) &&
+            lim[0] >= 0 && lim[1] >= 0 && lim[2] <= 255 && lim[3] <= 255) {
+            sx0 = base_x + (lim[0] >> (2 - depth)); sx1 = base_x + (lim[2] >> (2 - depth));
+            sy0 = base_y + lim[1];                  sy1 = base_y + lim[3];
+        }
+        if (sx1 >= VRAM_W) { sx0 = 0; sx1 = VRAM_W - 1; }   /* a 15-bit page wraps */
+        flush_pack_if_sampling(sx0, sy0, sx1, sy1, depth, clut_x, clut_y);
+    }
     else if (s_selected_bank_live_clut)
-        flush_pack_if_sampling(-1, 0, depth, clut_x, clut_y);
+        flush_pack_if_sampling(-1, 0, 0, 0, depth, clut_x, clut_y);
     GpuHdTextureImage hd = {0};
     GLuint hd_tex = 0;
     if (s_hd_native_authority && !s_selected_bank_tex) {
@@ -5598,7 +5641,7 @@ static void fill_segment(int x, int y, int w, int h, float r, float g, float b) 
     glClearStencil(0);
     glStencilMask(0xFF);
     glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
+    pack_dirty_add(x, y, x + w - 1, y + h - 1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, x, y, x + w - 1, y + h - 1);
 }
 
@@ -5711,7 +5754,7 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
     hr_end();
     hiw_mirror_copy(sx, sy, dx, dy, w, h);   /* scratch still holds the 1x source */
 
-    rect_add(&s_pack_dirty, dx, dy, dx + w - 1, dy + h - 1);
+    pack_dirty_add(dx, dy, dx + w - 1, dy + h - 1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, dx, dy, dx + w - 1, dy + h - 1);
     if (!cpu_vram_authoritative())
         s_gpu_dirty = 1;
@@ -6172,7 +6215,7 @@ static void depth24_clear_skipped_fb(void) {
     }
     glDisable(GL_SCISSOR_TEST);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-    rect_add(&s_pack_dirty, x0, y0, x1, y1);
+    pack_dirty_add(x0, y0, x1, y1);
     if (!cpu_vram_authoritative()) {
         rect_add(&s_cpu_dirty, x0, y0, x1, y1);
         s_gpu_dirty = 1; /* The clear must reach an immediate CPU read too. */
@@ -6847,7 +6890,7 @@ static int init_gpu_raster(void) {
     glStencilMask(0xFF);
     glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-    rect_clear(&s_pack_dirty);
+    pack_dirty_reset();
     rect_clear(&s_stencil_stale);
     s_up_nrects = 0;
     up_add(0, 0, VRAM_W - 1, VRAM_H - 1);
@@ -7597,7 +7640,7 @@ int gl_renderer_fbo_peek(int x, int y, int w, int h, uint16_t *out) {
     if (x < 0 || y < 0 || w < 1 || h < 1 ||
         x + w > VRAM_W || y + h > VRAM_H) return 0;
     flush_cpu_upload();
-    rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
+    pack_dirty_add(x, y, x + w - 1, y + h - 1);
     pack_flush();
     coh_record(GL_COH_PEEK, x, y, x + w - 1, y + h - 1);
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_raw_fbo);
@@ -7638,7 +7681,7 @@ int gl_renderer_vram_diff(uint32_t *count, int bbox[4],
     /* Force a full pack: the diff must read FBO truth even where the
      * raw-mirror invariant (raw == FBO outside s_pack_dirty) is broken —
      * a broken invariant is exactly what this tool hunts. */
-    rect_add(&s_pack_dirty, 0, 0, VRAM_W - 1, VRAM_H - 1);
+    pack_dirty_add(0, 0, VRAM_W - 1, VRAM_H - 1);
     pack_flush();
     coh_record(GL_COH_DIFF, 0, 0, VRAM_W - 1, VRAM_H - 1);
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_raw_fbo);
@@ -8869,6 +8912,8 @@ static void transaction_restore_ex(int keep_color) {
                (size_t)s_pass_w * sizeof(uint16_t));
     s_cpu_dirty = s_pb_cpu_dirty;
     s_pack_dirty = s_pb_pack_dirty;
+    s_pack_nparts = s_pack_dirty.set;
+    s_pack_part[0] = s_pack_dirty;
     memcpy(s_up_rects, s_pb_up_rects, sizeof s_up_rects);
     s_up_nrects = s_pb_up_n;
     s_gpu_dirty = s_pb_gpu_dirty;
