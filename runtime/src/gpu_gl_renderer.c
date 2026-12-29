@@ -1550,15 +1550,63 @@ static Mmv3Backdrop s_mmv3_map;
 /* [video] hd_menu_profile: 0 none (default), 1 Micro Machines V3. The code
  * below that knows one game's menus runs only for that game. */
 static int s_hd_menu_profile = 0;
+
+/* MMV3 renders small, indexed menu sprites into an offscreen draw area,
+ * then samples it as a direct-colour texture. Native VRAM is still authoritative
+ * for the guest, the mask bit and transparency. Only the displayed RGB travels
+ * through this one-surface cache. */
+typedef struct {
+    uint64_t frame;
+    int x, y, w, h, valid, replaced, copied;
+    GLuint tex;
+    int tw, th, warned;
+} Mmv3Surface;
+
+static Mmv3Surface s_mmv3_surface;
+
+/* Transfers and fills report inclusive bounds before wrapping at a VRAM
+ * edge. Either the first run or the prefix on the far side can intersect. */
+static int mmv3_surface_hit(int start, int end, int origin, int extent, int period) {
+    if (end < start) return 0;
+    const int first = start & (period - 1);
+    const int last = first + (end - start);
+    return (first < origin + extent && last >= origin) || last >= origin + period;
+}
+
+static void mmv3_surface_write(int kind, int x0, int y0, int x1, int y1) {
+    Mmv3Surface *s = &s_mmv3_surface;
+    if (!s->valid) return;
+    if (s->frame != hd_draw_frame()) { s->valid = 0; return; }
+    if (!mmv3_surface_hit(x0, x1, s->x, s->w, VRAM_W) ||
+        !mmv3_surface_hit(y0, y1, s->y, s->h, VRAM_H)) return;
+    if (kind == GL_COH_DRAW) {
+        if (s_area_x1 != s->x || s_area_y1 != s->y ||
+            s_area_x2 != s->x + s->w - 1 || s_area_y2 != s->y + s->h - 1)
+            s->valid = 0;
+        s->copied = 0;
+    } else if (kind == GL_COH_UPLOAD || kind == GL_COH_FLUSH ||
+               kind == GL_COH_COPY || kind == GL_COH_FILL) {
+        s->valid = 0;
+    }
+}
+
+static void mmv3_surface_clear(void) {
+    if (s_ctx && s_mmv3_surface.tex) glDeleteTextures(1, &s_mmv3_surface.tex);
+    memset(&s_mmv3_surface, 0, sizeof(s_mmv3_surface));
+}
+
 void gl_renderer_set_hd_menu_profile(int profile) {
     s_hd_menu_profile = profile;
+    s_mmv3_surface.valid = 0;
     s_mmv3_title.valid = 0;
     mmv3_backdrop_reset(&s_mmv3_map);
 }
 
 static void coh_record(int kind, int x0, int y0, int x1, int y1) {
-    if (s_hd_menu_profile == 1 && s_hd_native_authority)
+    if (s_hd_menu_profile == 1 && s_hd_native_authority) {
+        mmv3_surface_write(kind, x0, y0, x1, y1);
         mmv3_backdrop_event(&s_mmv3_map, hd_draw_frame(), kind, x0, y0, x1, y1);
+    }
     if (PSX_HAS_DIAGNOSTIC_RINGS) {
         GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];
         e->frame = (uint32_t)s_frame_count;
@@ -2490,6 +2538,12 @@ static const char *TEX_FS =
     "    }\n"
     "    if(hit*2<n*n) discard;\n"
     "    rgb=sum/float(hit);\n"
+    "  } else if (v_hd_mode == 7) {\n"
+    "    /* A rendered surface already uses the shader's colour basis. */\n"
+    "    int raw=fetch_texel(int(floor(uv.x)),int(floor(uv.y)));\n"
+    "    if(raw==0) discard;\n"
+    "    stp=(raw>>15)&1;\n"
+    "    rgb=hd_texel(uv,uv).rgb;\n"
     "  } else if (v_hd_mode != 0) {\n"
     "    vec4 hd=fmode!=0 ? hd_texel_filtered(uv,dx,dy) : hd_texel(uv,uv);\n"
     "    /* A replacement's white is 255; the surface's is 248 in the k*8 basis. */\n"
@@ -4003,6 +4057,7 @@ void gl_renderer_clear_hd_texture_cache(void) {
     }
     memset(s_hd_gl_cache, 0, sizeof(s_hd_gl_cache));
     memset(s_hd_gl_hint, 0, sizeof(s_hd_gl_hint));
+    mmv3_surface_clear();
     s_hd_gl_cache_bytes = 0; s_tb_hd_tex = 0;
     mmv3_backdrop_reset(&s_mmv3_map);
 }
@@ -5369,6 +5424,86 @@ static void mmv3_draw_map_rgb(int divisor) {
     hr_end();
 }
 
+/* The first sprite covers the offscreen area (the game can leave the first
+ * scanline unused). Subsequent sprites can be HD even with a native base.
+ * Observe the second triangle only. No text, font or asset IDs are needed. */
+static void mmv3_surface_sprite(const int *xs, const int *ys, int replaced) {
+    Mmv3Surface *s = &s_mmv3_surface;
+    const int w = xs[0] - xs[1], h = ys[1] - ys[0];
+    if (xs[1] == s_area_x1 && xs[0] == s_area_x2 + 1 &&
+        (ys[0] == s_area_y1 || ys[0] == s_area_y1 + 1) &&
+        h == s_area_y2 - s_area_y1 + 1 && w > 0 && w <= 256 && h > 0 && h <= 256 &&
+        s_area_x2 < VRAM_W && s_area_y1 >= 0 && s_area_y2 < VRAM_H) {
+        s->frame = hd_draw_frame();
+        s->x = s_area_x1; s->y = s_area_y1;
+        s->w = w; s->h = h;
+        s->valid = 1;
+        s->copied = 0;
+        s->replaced = replaced;
+    } else if (s->valid && replaced && s->frame == hd_draw_frame() &&
+               s->x == s_area_x1 && s->y == s_area_y1 &&
+               xs[1] < s->x + s->w && xs[0] > s->x &&
+               ys[0] < s->y + s->h && ys[1] > s->y) {
+        s->replaced = 1;
+    }
+}
+
+static uint32_t pass_gl_errors(void);
+
+static GLuint mmv3_surface_failed(Mmv3Surface *s, const char *operation, uint32_t error) {
+    s->valid = 0;
+    if (!s->warned) {
+        fprintf(stderr, "psxrecomp: MMV3 HD surface %s failed (%dx%d at %dx, GL 0x%x), using native texels\n",
+                operation, s->w, s->h, s_hr_scale, (unsigned)error);
+        s->warned = 1;
+    }
+    return 0;
+}
+
+/* Capture only on the first non-overlapping read after a write. A separate
+ * texture avoids GL feedback and leaves the map/copy scratch space intact. */
+static GLuint mmv3_surface_read(int bx, int by, const int *lim, GpuHdTextureImage *hd) {
+    Mmv3Surface *s = &s_mmv3_surface;
+    if (!s->valid || !s->replaced || s->frame != hd_draw_frame() || !s_hr_fbo ||
+        (s_area_x1 < s->x + s->w && s_area_x2 >= s->x &&
+         s_area_y1 < s->y + s->h && s_area_y2 >= s->y) ||
+        bx + lim[0] < s->x || by + lim[1] < s->y ||
+        bx + lim[2] >= s->x + s->w || by + lim[3] >= s->y + s->h) return 0;
+
+    if (!s->copied) {
+        const int S = s_hr_scale, tw = s->w * S, th = s->h * S;
+        if (tw > s_gl_max_dim || th > s_gl_max_dim)
+            return mmv3_surface_failed(s, "size check", 0);
+        flush_flat_batch();
+        flush_tex_batch();
+        (void)pass_gl_errors(); /* Exclude errors from preceding draws. */
+        p_glActiveTexture(PSXGL_TEXTURE0);
+        if (!s->tex || s->tw != tw || s->th != th) {
+            if (s->tex) glDeleteTextures(1, &s->tex);
+            s->tex = make_tex(GL_RGBA8, tw, th, GL_RGBA, GL_UNSIGNED_BYTE);
+            const uint32_t error = pass_gl_errors();
+            if (!s->tex || error) {
+                if (s->tex) glDeleteTextures(1, &s->tex);
+                s->tex = 0;
+                return mmv3_surface_failed(s, "allocation", error);
+            }
+            s->tw = tw; s->th = th;
+        }
+        glBindTexture(GL_TEXTURE_2D, s->tex);
+        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, s->x * S, s->y * S, tw, th);
+        const uint32_t error = pass_gl_errors();
+        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if (error) return mmv3_surface_failed(s, "copy", error);
+        s->copied = 1;
+    }
+    hd->origin_u = s->x - bx; hd->origin_v = s->y - by;
+    hd->source_width = s->w; hd->source_height = s->h;
+    hd->alpha_mode = 7; /* Renderer-only surface, never a file alpha mode. */
+    return s->tex;
+}
+
 /* Textured triangle. Always two passes split by the per-texel STP bit so the
  * stencil (mask) write value is constant within each pass; the semi pass is
  * also where PS1 blending applies. lim = uv sampling bounds (see
@@ -5431,6 +5566,16 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             hd_tex = hd_gl_texture(&hd);
             if (!hd_tex) hd.alpha_mode = 0;
             else gpu_hd_textures_note_applied();
+        }
+        if (s_hd_menu_profile == 1 && !s_hiw && s_hr_scale > 1 &&
+            !s_tw_mask_x && !s_tw_mask_y && !s_mask_set && !s_mask_check) {
+            /* Keep explicit replacements first. Only an actual HD sprite in the
+             * offscreen area can authorize a later direct-colour read. */
+            if (depth == 2 && !hd_tex)
+                hd_tex = mmv3_surface_read(base_x, base_y, lim, &hd);
+            if (depth == 0 && s_area_x1 >= 640 && s_prim_rect && xs[0] > xs[1] &&
+                !s_pc_valid && semi < 0)
+                mmv3_surface_sprite(xs, ys, hd_tex != 0);
         }
     }
     /* A rect submits its two triangles consecutively. Share one offset
@@ -6722,6 +6867,7 @@ static void free_hr_targets(void) {
     if (s_hr_fbo)      { p_glDeleteFramebuffers(1, &s_hr_fbo); s_hr_fbo = 0; }
     if (s_scratch_fbo) { p_glDeleteFramebuffers(1, &s_scratch_fbo); s_scratch_fbo = 0; }
     if (s_hr_rb)       { p_glDeleteRenderbuffers(1, &s_hr_rb); s_hr_rb = 0; }
+    mmv3_surface_clear();
     if (s_hr_tex)      { glDeleteTextures(1, &s_hr_tex); s_hr_tex = 0; }
     if (s_scratch_tex) { glDeleteTextures(1, &s_scratch_tex); s_scratch_tex = 0; }
     s_scratch_w = s_scratch_h = 0;
@@ -7668,6 +7814,7 @@ void gl_renderer_sync_cpu(void) {
 
 void gl_renderer_invalidate_present(void) {
     GL_RT_SYNC("invalidate_present");
+    s_mmv3_surface.valid = 0;
     stereo_invalidate();
     for (int i = 0; i < PRES_ROWS; i++) s_present_dirty[i] = ~0ull;
     s_last_present_path = -1;
@@ -7727,6 +7874,7 @@ void gl_renderer_set_hd_texture_mode(int on) {
         }
     }
     s_hd_native_authority = on;
+    s_mmv3_surface.valid = 0;
     /* An A0 still streaming keeps its hold (s_rth_a0_open): the context was
      * just taken above, and eligibility keeps it until the commit. */
     /* Smooth motion restarts its lists: their draws resolve textures under
@@ -11856,6 +12004,7 @@ static int dyn_apply(int snew) {
      * Map evidence and partial tile sequences belong to the old surface. */
     mmv3_backdrop_reset(&s_mmv3_map);
     /*    Reseed at the new scale. */
+    s_mmv3_surface.valid = 0;
     dyn_pass_begin(s_dyn_seed_prog, s_hr_fbo, 0, 0, VRAM_W * snew, VRAM_H * snew,
                    s_dyn_tl_tex);
     p_glUniform1i(s_dyn_seed_uSrc, 0);

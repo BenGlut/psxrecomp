@@ -1069,6 +1069,53 @@ static void mmv3_map_snapshot(int matched, int refuse_upload) {
     check(s_mmv3_map.saved == hd, "MMV3 snapshot requires an HD draw");
 }
 
+/* Reuse the indexed fixture: green in VRAM, blue when replaced. Render a
+ * native base and optionally overlay an HD sprite before reading it as C16. */
+static void mmv3_surface_scene(int overlay, int expect_hd) {
+    if (s_hiw || s_hr_scale <= 1) return;
+    uint16_t words[16], palette[16] = {0};
+    for (int i = 0; i < 16; ++i) words[i] = 0x3333;
+    palette[1] = palette[3] = 0x03e0;
+    palette[2] = 0x7c00;
+    state();
+    gr_vram_transfer_in(640, 300, 16, 1, palette);
+    gr_vram_transfer_in(640, 0, 4, 4, words);
+    for (int i = 0; i < 16; ++i) words[i] = 0x1111;
+    gr_vram_transfer_in(640, 8, 4, 4, words);
+    gr_set_draw_area(768, 0, 783, 3);
+    gr_draw_textured_rect(768, 0, 16, 4, 0, 0, 640, 300, 10u);
+    if (overlay) gr_draw_textured_rect(768, 0, 8, 4, 0, 8, 640, 300, 10u);
+    gr_set_draw_area(0, 0, 319, 255);
+    gr_draw_textured_rect(0, 0, 16, 4, 0, 0, 0, 0, (2 << 7) | 12);
+    capture();
+    check(sample(8,8)[expect_hd ? 2 : 1] > 200 && sample(8,8)[expect_hd ? 1 : 2] < 20,
+          "MMV3 only preserves an actual replacement under its menu profile");
+    check(sample(44,8)[1] > 200, "MMV3 native base stays green outside the overlay");
+    uint16_t native[16];
+    gr_vram_transfer_out(0, 0, 16, 1, native);
+    check(native[2] == 0x03e0, "MMV3 composed RGB never enters native VRAM");
+    if (expect_hd) {
+        /* A transfer crossing both edges may stop just before the surface. */
+        mmv3_surface_write(GL_COH_UPLOAD, 992, 511, 1024 + 767, 515);
+        check(s_mmv3_surface.copied && s_mmv3_surface.valid, "MMV3 adjacent wrapped upload");
+        mmv3_surface_write(GL_COH_UPLOAD, 992, 511, 1024 + 768, 515);
+        check(!s_mmv3_surface.valid, "MMV3 wrapped upload reaches the first column");
+        gr_set_draw_area(768, 0, 783, 3);
+        gr_draw_textured_rect(768, 0, 16, 4, 0, 8, 640, 300, 10u);
+        gr_set_draw_area(0, 0, 319, 255);
+        glEnable((GLenum)0); /* Unrelated GL_INVALID_ENUM before the capture. */
+        gr_draw_textured_rect(0, 0, 16, 4, 0, 0, 0, 0, (2 << 7) | 12);
+        capture();
+        check(sample(8,8)[2] > 200, "MMV3 earlier GL error does not reject a valid copy");
+        gr_fill_rect(768, 511, 16, 5, 0x001f);
+        check(!s_mmv3_surface.valid, "MMV3 wrapped fill invalidates the snapshot");
+        gr_draw_textured_rect(0, 0, 16, 4, 0, 0, 0, 0, (2 << 7) | 12);
+        capture();
+        check(sample(8,8)[0] > 200 && sample(8,8)[2] < 20, "MMV3 fill invalidates the snapshot");
+    }
+    state();
+}
+
 /* Exercise the production copy and return path on a synthetic map.
  * Two native pixels have the opposite masks to the filtered HD samples. */
 static void mmv3_map_scene(void) {
@@ -1693,7 +1740,13 @@ int main(int argc,char** argv) {
     indexed_palette_scene(argv[1]);
     /* These reuse the pack of the indexed scene: keep them right after it. */
     hd_menu_profile_off_scene();
+    mmv3_surface_scene(1, 0);
     gl_renderer_set_hd_menu_profile(1);
+    mmv3_surface_scene(0, 0);
+    mmv3_surface_scene(1, 1);
+    gpu_hd_textures_toggle_preview();
+    mmv3_surface_scene(1, 0);
+    gpu_hd_textures_toggle_preview();
     mmv3_map_scene();
     gl_renderer_set_hd_menu_profile(0);
     indexed_page_edge_scene(argv[1]);
@@ -1715,6 +1768,10 @@ int main(int argc,char** argv) {
     check(memcmp(reference,vram,sizeof(vram))==0,"teardown cannot read presentation pixels into native VRAM");
     gl_renderer_set_cpu_auth_dual(0);
     check(gl_renderer_texture_banks_supported(),"session teardown restores backend capabilities");
+    gl_renderer_set_hd_menu_profile(1);
+    mmv3_surface_scene(1, 0);
+    check(!s_mmv3_surface.valid && !s_mmv3_surface.tex, "MMV3 without a pack keeps no surface");
+    gl_renderer_set_hd_menu_profile(0);
     check(glGetError()==GL_NO_ERROR,"HD GL errors");
     printf("scale=%d checks=%d failures=%d applied=%llu dumps=%llu\n",gr_scale(),checks,failures,
            (unsigned long long)diag.applied_draws,(unsigned long long)diag.dumped_textures);
