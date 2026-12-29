@@ -141,8 +141,9 @@ bool query_rect(const HdTextureDrawQuery* q, Rect& r) {
         q->page_x >= 1024 || q->page_x % 64 || q->page_y > 256 || q->page_y % 256)
         return false;
     const unsigned ppw = expansion(q->depth);
-    /* A page that wraps in X is outside the initial safe subset. */
-    if (q->page_x + 256 / ppw > 1024) return false;
+    /* The page may hang over the right edge of VRAM (a picture kept there, its
+     * last page 128 texels wide); only a draw that samples past it is left out. */
+    if (q->page_x + q->u_last / ppw >= 1024) return false;
     r = {q->page_x + q->u_first / ppw, unsigned(q->page_y) + q->v_first,
          unsigned(q->u_last / ppw - q->u_first / ppw + 1),
          unsigned(q->v_last - q->v_first + 1)};
@@ -1356,7 +1357,7 @@ int hashed_texture_pack_dump_draw(HashedTexturePack* p, const HdTextureDrawQuery
                 if (observed.w && observed.h) changed |= record_usage(*p,*upload.source,observed,*q,st != 0);
             }
         } else {
-            const Rect page{q->page_x,q->page_y,256/expansion(q->depth),256};
+            const Rect page{q->page_x,q->page_y,std::min(256/expansion(q->depth),1024u-q->page_x),256};
             auto existing = std::find_if(p->pages.begin(),p->pages.end(),[&](const PageSource& value) {
                 return value.depth == q->depth && value.source->rect.x == page.x && value.source->rect.y == page.y &&
                     (q->depth == 2 || (value.clut_x == q->clut_x && value.clut_y == q->clut_y));

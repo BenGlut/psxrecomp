@@ -300,6 +300,19 @@ void upload(const fs::path& root) {
     check(!hashed_texture_pack_track_upload(pack.get(),1023,0,2,1,vram.data(),vram.size()),"wrapped upload explicitly falls back");
 }
 
+/* A 16-bit picture kept at the right edge of VRAM: its last page hangs over the edge and is drawn from all the same. */
+void edge_page(const fs::path& root) {
+    png(root/"replacements"/"texupload-C16-000CA76CB9B329DC-4x2-2-0-2x2.png",4,8);
+    std::vector<uint16_t> vram(1024*512); place(vram,1020,257,4,words(8));
+    auto pack = create(root); auto q = query(vram,960,256,2,62,63,1,2);
+    HashedTextureMatch match{};
+    check(hashed_texture_pack_track_upload(pack.get(),1020,257,4,2,vram.data(),vram.size()),"track an upload at the right edge");
+    check(hashed_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND && match.origin_u == 62 && match.origin_v == 1,
+          "a page past the edge still matches inside VRAM");
+    auto past = query(vram,960,256,2,62,64,1,2);
+    check(hashed_texture_pack_match(pack.get(),&past,&match) == HD_TEXTURE_LOOKUP_NONE,"a draw that samples past the edge is left out");
+}
+
 void reload_tracking(const fs::path& root) {
     std::vector<uint16_t> vram(1024*512); place(vram,66,257,4,words(8));
     auto old = create(root);
@@ -806,7 +819,7 @@ int main(int argc, char** argv) {
     const fs::path root = fs::temp_directory_path()/fs::u8path("psx-hashed-texture-\xCE\xA9-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
-        fixed_hash_vectors(); names(); page_and_decode(root/"page"); upload(root/"upload"); reload_tracking(root/"reload");
+        fixed_hash_vectors(); names(); page_and_decode(root/"page"); upload(root/"upload"); edge_page(root/"edge"); reload_tracking(root/"reload");
         palettes(root/"palettes"); st_alias_duplicates(root/"keys"); failed_payloads(root/"invalid"); dumping(root/"dump");
         official_binary_oracle(root/"official-oracle"); defaults_and_options(root/"defaults");
         immutable_palettes_and_pages(root/"snapshots"); split_coalesce_copy_parts(root/"lifecycle"); copied_pack_ownership(root/"ownership");
