@@ -351,6 +351,22 @@ void saved_tracking(const fs::path& root) {
     std::free(data); std::free(again);
 }
 
+void last_column(const fs::path& root) {
+    png(root/"replacements"/"texupload-C16-000CA76CB9B329DC-4x2-2-0-2x2.png",4,8);
+    config(root,"DumpTexturePages: true\nDumpC16Textures: true\n");
+    std::vector<uint16_t> vram(1024*512); place(vram,962,257,4,words(8));
+    auto pack = create(root); auto q = query(vram,960,256,2,4,5,1,2);
+    HashedTextureMatch match{};
+    check(hashed_texture_pack_track_upload(pack.get(),962,257,4,2,vram.data(),vram.size()),"track an upload in the last page column");
+    check(hashed_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND && match.origin_u == 4 && match.origin_v == 1,
+          "a page that reaches past the edge matches texels that do not");
+    q.u_last = 70;
+    check(hashed_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_NONE,"a draw past the right edge stays native");
+    q.u_last = 5; char error[512]{};
+    check(hashed_texture_pack_dump_draw(pack.get(),&q,0,error,sizeof(error)) == HD_TEXTURE_LOOKUP_NONE,
+          "a whole page past the edge is not captured");
+}
+
 void palettes(const fs::path& root) {
     std::vector<uint16_t> vram(1024*512); place(vram,128,0,1,words(2));
     place(vram,1008,400,16,words(16));
@@ -843,6 +859,7 @@ int main(int argc, char** argv) {
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
         fixed_hash_vectors(); names(); page_and_decode(root/"page"); upload(root/"upload"); reload_tracking(root/"reload"); saved_tracking(root/"saved");
+        last_column(root/"last-column");
         palettes(root/"palettes"); st_alias_duplicates(root/"keys"); failed_payloads(root/"invalid"); dumping(root/"dump");
         official_binary_oracle(root/"official-oracle"); defaults_and_options(root/"defaults");
         immutable_palettes_and_pages(root/"snapshots"); split_coalesce_copy_parts(root/"lifecycle"); copied_pack_ownership(root/"ownership");
