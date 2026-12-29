@@ -98,6 +98,35 @@ int main(void) {
     CHECK(psx_cycle_count == 1000u + 0x40000u, "cyclic-list budget wrong");
     CHECK(helper_reads == 0, "cyclic native list used helper reads");
 
+    /* A loop of drawing commands: the whole walk is charged, 64 turns are drawn,
+     * then the part of a turn the walk ends on. Three nodes, entered from a
+     * fourth: (0x40000 - 1) = 3 * 87381 turns and 0 node. */
+    dma_init(); s_gp0_n = 0; psx_cycle_count = s_serviced_to = 1000;
+    psx_next_service_cycle = UINT64_MAX;
+    psx_write_word(0x100u, (1u << 24) | 0x200u); psx_write_word(0x104u, 0xE1000001u);
+    psx_write_word(0x200u, (1u << 24) | 0x300u); psx_write_word(0x204u, 0xE2000002u);
+    psx_write_word(0x300u, 0x400u);
+    psx_write_word(0x400u, (1u << 24) | 0x200u); psx_write_word(0x404u, 0xE3000003u);
+    const uint64_t drawn0 = native_nodes;
+    dma_write(0x1F8010F0u, 0x800);
+    dma_write(0x1F8010A0u, 0x100u);
+    dma_write(0x1F8010A8u, 0x01000401u);
+    CHECK(native_nodes - drawn0 == 1u + 64u * 3u, "looped list drew %llu nodes",
+          (unsigned long long)(native_nodes - drawn0));
+    CHECK(psx_cycle_count == 1000u + 2u + 87381u * (2u + 1u + 2u),
+          "looped list charged %llu", (unsigned long long)psx_cycle_count);
+    CHECK(dma_read(0x1F8010A0u) == 0x200u, "looped list left the wrong address");
+
+    /* A loop that moves video memory is submitted turn by turn, as before. */
+    dma_init(); s_gp0_n = 0; psx_cycle_count = s_serviced_to = 1000;
+    psx_next_service_cycle = UINT64_MAX;
+    psx_write_word(0x500u, (4u << 24) | 0x500u); psx_write_word(0x504u, 0x80000000u);
+    const uint64_t moved0 = native_nodes;
+    dma_write(0x1F8010F0u, 0x800);
+    dma_write(0x1F8010A0u, 0x500u);
+    dma_write(0x1F8010A8u, 0x01000401u);
+    CHECK(native_nodes - moved0 == 0x40000u, "looped copy was cut short");
+
     /* A payload crosses the retail RAM mirror boundary. */
     dma_init(); s_gp0_n = 0; psx_cycle_count = s_serviced_to = 1000;
     psx_next_service_cycle = UINT64_MAX;

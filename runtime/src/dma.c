@@ -938,7 +938,7 @@ static void record_gpu_hold(uint64_t cyc0, uint64_t host0,
 
 #if PSX_NATIVE_FRAME_SUBMISSION
 typedef struct {
-    uint32_t address, header, offset;
+    uint32_t address, header, offset, host;
 } NativeGpuNode;
 static NativeGpuNode *s_native_nodes;
 static uint32_t *s_native_words;
@@ -995,6 +995,44 @@ static int native_list_host_node(uint32_t address, const uint32_t *words,
     return 1;
 }
 
+/* A list that links back to one of its own nodes is walked to the node limit:
+ * that time is charged and the registers end as the walk would leave them. The
+ * same words are not read and drawn again and again for it. After
+ * NATIVE_LOOP_PASSES identical turns of drawing commands the picture no longer
+ * changes (every blending mode reaches its fixed value within 31), so the
+ * following turns are counted and not submitted. */
+#define NATIVE_LOOP_PASSES 64u
+static uint8_t s_native_seen[PSX_MAIN_RAM_WINDOW_BYTES / 32u];
+
+/* Complete drawing or drawing-state commands only: nothing that moves or loads
+ * video memory, and no polyline (its length is in its data). */
+static int native_list_repeatable(const uint32_t *words, uint32_t count) {
+    for (uint32_t i = 0; i < count;) {
+        const uint32_t op = words[i] >> 24;
+        uint32_t n;
+        if (op <= 0x01u || (op >= 0xE1u && op <= 0xE6u)) n = 1u;
+        else if (op == 0x02u) n = 3u;
+        else if (op >= 0x20u && op <= 0x3Fu) {
+            const uint32_t vertices = (op & 8u) ? 4u : 3u;
+            n = 1u + vertices + ((op & 16u) ? vertices - 1u : 0u) +
+                ((op & 4u) ? vertices : 0u);
+        } else if (op >= 0x40u && op <= 0x5Fu && !(op & 8u)) n = (op & 16u) ? 4u : 3u;
+        else if (op >= 0x60u && op <= 0x7Fu)
+            n = 2u + ((op & 4u) ? 1u : 0u) + ((op & 24u) ? 0u : 1u);
+        else return 0;
+        if (n > count - i) return 0;
+        i += n;
+    }
+    return 1;
+}
+static void native_list_submit(uint32_t first, uint32_t end) {
+    for (uint32_t i = first; i < end; ++i) {
+        const NativeGpuNode *node = &s_native_nodes[i];
+        gpu_submit_gp0_node(node->address, node->header >> 24,
+                             s_native_words + node->offset);
+    }
+}
+
 static int submit_native_gpu_linked_list(void) {
     extern int g_ls_mode;
     extern volatile int g_ds_recording;
@@ -1015,9 +1053,23 @@ static int submit_native_gpu_linked_list(void) {
     uint32_t rank = UINT32_MAX;
     uint64_t host_nodes = 0, host_words = 0;
     int terminated = 0;
+    uint32_t loop_start = UINT32_MAX;
     gpu_ws_native_list_begin();
     while (node_count < max_nodes) {
         address = psx_mod_gpu_dma_resolve_address(address);
+        if (address < PSX_MAIN_RAM_WINDOW_BYTES) {
+            const uint32_t word = DMA_RAM_ADDR(address) >> 2;
+            if (s_native_seen[word >> 3] & (1u << (word & 7u))) {
+                for (uint32_t i = 0; i < node_count; ++i)
+                    if (s_native_nodes[i].address < PSX_MAIN_RAM_WINDOW_BYTES &&
+                        DMA_RAM_ADDR(s_native_nodes[i].address) >> 2 == word) {
+                        loop_start = i;
+                        break;
+                    }
+                break;
+            }
+            s_native_seen[word >> 3] |= (uint8_t)(1u << (word & 7u));
+        }
         const uint32_t header = observed ? gpu_ll_read_word(NULL, address)
                                           : native_list_read(address, ram);
         const uint32_t count = header >> 24;
@@ -1048,7 +1100,8 @@ static int submit_native_gpu_linked_list(void) {
             }
         }
         gpu_ws_native_list_node(address, header, s_native_words + word_count);
-        if (native_list_host_node(address, s_native_words + word_count, count)) {
+        node->host = (uint32_t)native_list_host_node(address, s_native_words + word_count, count);
+        if (node->host) {
             host_nodes++;
             host_words += count + 1u;
         } else cycles += count + 1u;
@@ -1061,6 +1114,38 @@ static int submit_native_gpu_linked_list(void) {
         address = psx_mod_gpu_dma_resolve_address(header & 0x00FFFFFFu);
     }
     gpu_ws_native_list_end();
+    for (uint32_t i = 0; i < node_count; ++i)
+        if (s_native_nodes[i].address < PSX_MAIN_RAM_WINDOW_BYTES) {
+            const uint32_t word = DMA_RAM_ADDR(s_native_nodes[i].address) >> 2;
+            s_native_seen[word >> 3] &= (uint8_t)~(1u << (word & 7u));
+        }
+    /* The nodes read, and what a looped list adds to the walk without reading it again. */
+    const uint32_t read_count = node_count;
+    uint32_t turns = 0, rest = 0, last_index = read_count - 1u, repeatable = 1;
+    if (loop_start != UINT32_MAX) {
+        const uint32_t length = read_count - loop_start;
+        turns = (max_nodes - loop_start) / length;   /* the one already read included */
+        rest = (max_nodes - loop_start) % length;
+        uint32_t empties = 0;
+        for (uint32_t i = loop_start; i < read_count; ++i) {
+            const NativeGpuNode *node = &s_native_nodes[i];
+            const uint32_t count = node->header >> 24;
+            const uint32_t after = turns - 1u + (i - loop_start < rest ? 1u : 0u);
+            if (node->host) {
+                host_nodes += after;
+                host_words += (uint64_t)after * (count + 1u);
+            } else cycles += after * (count + 1u);
+            word_count += after * count;
+            if (!count) empties += after;
+        }
+        if (empties) rank = rank == UINT32_MAX ? empties - 1u : rank + empties;
+        for (uint32_t i = 0; i < read_count; ++i)
+            repeatable &= (uint32_t)native_list_repeatable(
+                s_native_words + s_native_nodes[i].offset, s_native_nodes[i].header >> 24);
+        node_count = max_nodes;
+        address = s_native_nodes[loop_start + rest].address;
+        last_index = loop_start + (rest + length - 1u) % length;
+    }
     gpu_ws_begin_linked_list();
     dma_gpu_ll_start(&gpu_linked_list, head, max_nodes);
     gpu_timeline_note(GTL_LL_START, head, 0);
@@ -1068,12 +1153,16 @@ static int submit_native_gpu_linked_list(void) {
     gpu_ot_stats.starts++;
     gpu_ot_start_cycle = cyc0;
     gpu_ot_polls_this_walk = 0;
-    for (uint32_t i = 0; i < node_count; ++i) {
-        const NativeGpuNode *node = &s_native_nodes[i];
-        gpu_submit_gp0_node(node->address, node->header >> 24,
-                             s_native_words + node->offset);
+    if (loop_start == UINT32_MAX) native_list_submit(0, read_count);
+    else {
+        const uint32_t drawn = repeatable && turns > NATIVE_LOOP_PASSES
+            ? NATIVE_LOOP_PASSES : turns;
+        native_list_submit(0, loop_start);
+        for (uint32_t turn = 0; turn < drawn; ++turn)
+            native_list_submit(loop_start, read_count);
+        native_list_submit(loop_start, loop_start + rest);
     }
-    const NativeGpuNode *last = &s_native_nodes[node_count - 1u];
+    const NativeGpuNode *last = &s_native_nodes[last_index];
     gpu_linked_list.active = 0; /* A device catch-up must not walk it again. */
     gpu_linked_list.phase = DMA_GPU_LL_PHASE_IDLE;
     gpu_linked_list.cycles_remaining = 0;
