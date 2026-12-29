@@ -631,7 +631,7 @@ bool directory_has_pack_png(const fs::path& directory) {
 
 void parse_hashes_ini(const fs::path& path,
                       std::unordered_map<uint64_t, std::string>* mappings,
-                      bool* own_blend) {
+                      bool* own_blend, unsigned* trailing_rows) {
     if (!mappings || !own_blend) return;
     std::ifstream input(path);
     if (!input) return;
@@ -645,6 +645,12 @@ void parse_hashes_ini(const fs::path& path,
         if (equal == std::string::npos) continue;
         if (trim(stripped.substr(0, equal)) == "blend") {
             *own_blend = trim(stripped.substr(equal + 1)) == "replacement";
+            continue;
+        }
+        if (trim(stripped.substr(0, equal)) == "trailing_rows") {
+            const std::string value = trim(stripped.substr(equal + 1));
+            if (!value.empty() && value.size() < 3 && value.find_first_not_of("0123456789") == std::string::npos)
+                *trailing_rows = std::min(16u, static_cast<unsigned>(std::stoul(value)));
             continue;
         }
         uint32_t texture_hash = 0;
@@ -737,6 +743,9 @@ struct HdTexturePack {
     size_t ambiguous_key_count = 0;
     size_t logical_mapping_count = 0;
     size_t added_bytes = 0;                      /* hd_texture_pack_add_picture */
+    /* Hashes.ini "trailing_rows = N": this game sends a picture in a rectangle
+     * up to N lines higher, and those lines hold what was in memory before. */
+    unsigned trailing_rows = 0;
     uint64_t next_upload_serial = 1;
     /* A list: neither an added nor an erased upload moves the others, so the
      * index below stays valid. */
@@ -1045,7 +1054,7 @@ int hd_texture_pack_create(const char* explicit_root,
 
         std::unordered_map<uint64_t, std::string> mappings;
         bool own_blend = false;
-        parse_hashes_ini(hashes_ini, &mappings, &own_blend);
+        parse_hashes_ini(hashes_ini, &mappings, &own_blend, &pack->trailing_rows);
         pack->logical_mapping_count = mappings.size();
 
         std::vector<fs::path> files;
@@ -1328,8 +1337,20 @@ int hd_texture_pack_track_upload(HdTexturePack* pack,
     if (!pack || !words || width_words == 0 || height == 0 ||
         width_words > kVramWidth || height > kVramHeight || word_count < required)
         return 0;
-    const uint32_t hash = hd_texture_crc32_words_le(words, required);
+    uint32_t hash = hd_texture_crc32_words_le(words, required);
     hd_texture_pack_invalidate(pack, x, y, width_words, height);
+    /* Lines under the picture that are not part of it: when the whole
+     * rectangle is not a picture of the pack, the longest upper part that is
+     * one is tracked, and the lines below it stay native. */
+    if (pack->trailing_rows && required <= 65536 && !pack->texture_hashes.count(hash)) {
+        for (unsigned less = 1; less <= pack->trailing_rows && less < height; ++less) {
+            const uint32_t upper = hd_texture_crc32_words_le(words, size_t{width_words} * (height - less));
+            if (!pack->texture_hashes.count(upper)) continue;
+            hash = upper;
+            height = static_cast<uint16_t>(height - less);
+            break;
+        }
+    }
     Upload upload;
     upload.serial = pack->next_upload_serial++;
     upload.hash = hash;

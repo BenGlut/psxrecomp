@@ -259,6 +259,31 @@ void test_indexed_palette_fallback() {
     hd_texture_pack_destroy(pack);
 }
 
+/* A pack with "trailing_rows" knows a picture sent with a few lines of other
+ * things under it, and still knows the plain upload. */
+void test_trailing_rows() {
+    Fixture f;
+    std::ostringstream stem; stem<<std::hex<<f.upload_hash;
+    touch(f.replacements/(stem.str()+"-index.png"));
+    std::vector<uint16_t> taller=f.upload_words;          /* 8 words a line, 4 lines ... */
+    for (int i=0;i<16;++i) taller.push_back(static_cast<uint16_t>(0x1234+i));  /* ... and 2 of rubbish */
+    for (size_t i=32;i<taller.size();++i) f.vram[(24+(i-32)/8)*1024+10+(i-32)%8]=taller[i];
+    uint32_t hash=0;
+    auto* pack=open_pack(f.root); if(!pack)return;
+    hd_texture_pack_track_upload(pack,10,20,8,6,taller.data(),taller.size(),&hash);
+    check(hash!=f.upload_hash,"without the option the lines under a picture are part of it");
+    hd_texture_pack_destroy(pack);
+    { std::ofstream ini(f.root/"Hashes.ini"); ini<<"trailing_rows = 4\n"; }
+    pack=open_pack(f.root); if(!pack)return;
+    hd_texture_pack_track_upload(pack,10,20,8,6,taller.data(),taller.size(),&hash);
+    check(hash==f.upload_hash,"with trailing_rows the upper part is found");
+    auto q=query4(f.vram,0,31); HdTextureMatch match{};
+    check(hd_texture_pack_match(pack,&q,&match)==HD_TEXTURE_LOOKUP_FOUND,"a draw of the picture's own lines matches");
+    hd_texture_pack_track_upload(pack,10,20,8,4,f.upload_words.data(),f.upload_words.size(),&hash);
+    check(hash==f.upload_hash,"the plain upload is unchanged");
+    hd_texture_pack_destroy(pack);
+}
+
 /* A picture sent straight to the screen: its area matches as long as the whole
  * area still is one upload with a 16bpp replacement. */
 void test_displayed_area() {
@@ -1004,6 +1029,7 @@ int main() {
     test_crc_exact_little_endian();
     test_invalidate_beside_uploads_allocates_nothing();
     test_indexed_palette_fallback();
+    test_trailing_rows();
     test_displayed_area();
     Fixture fixture;
     test_add_missing();

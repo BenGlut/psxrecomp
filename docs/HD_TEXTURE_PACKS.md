@@ -27,7 +27,11 @@ and select OpenGL to see the example title textures.
    filenames. Subdirectories are supported. If the download already contains
    `replacements`, copy that directory's contents into this one.
    Numeric names (`<hash>-<palette>.png`) work there too, as PNG files directly in
-   `replacements`, while it holds no picture with a hashed name.
+   `replacements`, also beside pictures with hashed names (those are looked up
+   first). A game that sends a picture in a rectangle a few lines higher than
+   the picture, with other things in those lines, has the line
+   `trailing_rows = 4` (at most 16) in a `Hashes.ini` in `replacements`: the
+   longest upper part that the pack knows is replaced.
    A Beetle pack (`<hash>-<hash>.png` names, `Hashes.ini` and a
    `<name>-texture-replacements` folder) also works copied as it is, beside
    `replacements` or inside it.
