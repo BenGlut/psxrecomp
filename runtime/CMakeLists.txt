@@ -3482,6 +3482,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME spu_end_without_repeat_test
              COMMAND spu_end_without_repeat_test)
 
+    add_executable(spu_repeat_held_test tests/test_spu_repeat_held.c)
+    target_include_directories(spu_repeat_held_test PRIVATE include)
+    add_test(NAME spu_repeat_held_test COMMAND spu_repeat_held_test)
+
     add_executable(spu_silent_fetch_test tests/test_spu_silent_fetch.c)
     target_include_directories(spu_silent_fetch_test PRIVATE include)
     add_test(NAME spu_silent_fetch_test COMMAND spu_silent_fetch_test)

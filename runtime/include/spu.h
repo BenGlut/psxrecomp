@@ -56,6 +56,7 @@ typedef struct SpuVoiceState {
     uint16_t loop_lo;       /* raw voice reg 7 (loop_addr >> 3) */
     uint32_t cur_addr;      /* current decode pointer (byte addr in SPU RAM) */
     uint32_t repeat_addr;   /* effective loop point (byte addr in SPU RAM) */
+    uint8_t  repeat_held;   /* the program wrote it: Loop Start blocks leave it */
     uint8_t  last_flags;    /* flag byte from most recently decoded block */
     uint8_t  sample_idx;    /* position inside the current 28-sample block */
     uint16_t phase;         /* sub-sample phase counter (0..0x1000) */
