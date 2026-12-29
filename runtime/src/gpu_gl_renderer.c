@@ -1508,16 +1508,26 @@ typedef struct {
     uint64_t frame;
     int x, y, w, h, valid, replaced, copied;
     GLuint tex;
-    int tw, th;
+    int tw, th, warned;
 } Mmv3Surface;
 
 static Mmv3Surface s_mmv3_surface;
+
+/* Transfers and fills report inclusive bounds before wrapping at a VRAM
+ * edge. Either the first run or the prefix on the far side can intersect. */
+static int mmv3_surface_hit(int start, int end, int origin, int extent, int period) {
+    if (end < start) return 0;
+    const int first = start & (period - 1);
+    const int last = first + (end - start);
+    return (first < origin + extent && last >= origin) || last >= origin + period;
+}
 
 static void mmv3_surface_write(int kind, int x0, int y0, int x1, int y1) {
     Mmv3Surface *s = &s_mmv3_surface;
     if (!s->valid) return;
     if (s->frame != hd_draw_frame()) { s->valid = 0; return; }
-    if (x0 >= s->x + s->w || y0 >= s->y + s->h || x1 < s->x || y1 < s->y) return;
+    if (!mmv3_surface_hit(x0, x1, s->x, s->w, VRAM_W) ||
+        !mmv3_surface_hit(y0, y1, s->y, s->h, VRAM_H)) return;
     if (kind == GL_COH_DRAW) {
         if (s_area_x1 != s->x || s_area_y1 != s->y ||
             s_area_x2 != s->x + s->w - 1 || s_area_y2 != s->y + s->h - 1)
@@ -5345,6 +5355,18 @@ static void mmv3_surface_sprite(const int *xs, const int *ys, int replaced) {
     }
 }
 
+static uint32_t pass_gl_errors(void);
+
+static GLuint mmv3_surface_failed(Mmv3Surface *s, const char *operation, uint32_t error) {
+    s->valid = 0;
+    if (!s->warned) {
+        fprintf(stderr, "psxrecomp: MMV3 HD surface %s failed (%dx%d at %dx, GL 0x%x), using native texels\n",
+                operation, s->w, s->h, s_hr_scale, (unsigned)error);
+        s->warned = 1;
+    }
+    return 0;
+}
+
 /* Capture only on the first non-overlapping read after a write. A separate
  * texture avoids GL feedback and leaves the map/copy scratch space intact. */
 static GLuint mmv3_surface_read(int bx, int by, const int *lim, GpuHdTextureImage *hd) {
@@ -5357,30 +5379,30 @@ static GLuint mmv3_surface_read(int bx, int by, const int *lim, GpuHdTextureImag
 
     if (!s->copied) {
         const int S = s_hr_scale, tw = s->w * S, th = s->h * S;
-        if (tw > s_gl_max_dim || th > s_gl_max_dim) return 0;
+        if (tw > s_gl_max_dim || th > s_gl_max_dim)
+            return mmv3_surface_failed(s, "size check", 0);
         flush_flat_batch();
         flush_tex_batch();
+        (void)pass_gl_errors(); /* Exclude errors from preceding draws. */
         p_glActiveTexture(PSXGL_TEXTURE0);
         if (!s->tex || s->tw != tw || s->th != th) {
             if (s->tex) glDeleteTextures(1, &s->tex);
             s->tex = make_tex(GL_RGBA8, tw, th, GL_RGBA, GL_UNSIGNED_BYTE);
-            if (!s->tex || glGetError() != GL_NO_ERROR) {
+            const uint32_t error = pass_gl_errors();
+            if (!s->tex || error) {
                 if (s->tex) glDeleteTextures(1, &s->tex);
                 s->tex = 0;
-                s->valid = 0;
-                return 0;
+                return mmv3_surface_failed(s, "allocation", error);
             }
             s->tw = tw; s->th = th;
         }
         glBindTexture(GL_TEXTURE_2D, s->tex);
         p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
         glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, s->x * S, s->y * S, tw, th);
+        const uint32_t error = pass_gl_errors();
         p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
         glBindTexture(GL_TEXTURE_2D, 0);
-        if (glGetError() != GL_NO_ERROR) {
-            s->valid = 0;
-            return 0;
-        }
+        if (error) return mmv3_surface_failed(s, "copy", error);
         s->copied = 1;
     }
     hd->origin_u = s->x - bx; hd->origin_v = s->y - by;

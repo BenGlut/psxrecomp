@@ -1051,7 +1051,20 @@ static void mmv3_surface_scene(int overlay, int expect_hd) {
     gr_vram_transfer_out(0, 0, 16, 1, native);
     check(native[2] == 0x03e0, "MMV3 composed RGB never enters native VRAM");
     if (expect_hd) {
-        gr_fill_rect(768, 0, 16, 4, 0x001f);
+        /* A transfer crossing both edges may stop just before the surface. */
+        mmv3_surface_write(GL_COH_UPLOAD, 992, 511, 1024 + 767, 515);
+        check(s_mmv3_surface.copied && s_mmv3_surface.valid, "MMV3 adjacent wrapped upload");
+        mmv3_surface_write(GL_COH_UPLOAD, 992, 511, 1024 + 768, 515);
+        check(!s_mmv3_surface.valid, "MMV3 wrapped upload reaches the first column");
+        gr_set_draw_area(768, 0, 783, 3);
+        gr_draw_textured_rect(768, 0, 16, 4, 0, 8, 640, 300, 10u);
+        gr_set_draw_area(0, 0, 319, 255);
+        glEnable((GLenum)0); /* Unrelated GL_INVALID_ENUM before the capture. */
+        gr_draw_textured_rect(0, 0, 16, 4, 0, 0, 0, 0, (2 << 7) | 12);
+        capture();
+        check(sample(8,8)[2] > 200, "MMV3 earlier GL error does not reject a valid copy");
+        gr_fill_rect(768, 511, 16, 5, 0x001f);
+        check(!s_mmv3_surface.valid, "MMV3 wrapped fill invalidates the snapshot");
         gr_draw_textured_rect(0, 0, 16, 4, 0, 0, 0, 0, (2 << 7) | 12);
         capture();
         check(sample(8,8)[0] > 200 && sample(8,8)[2] < 20, "MMV3 fill invalidates the snapshot");
