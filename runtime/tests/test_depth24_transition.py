@@ -43,7 +43,7 @@ int psx_video_timing_set_interlaced(int on) { return on; }
 static uint32_t hres1, hres2, vres, video_mode, display_depth;
 static uint32_t vertical_interlace, interlace_field, reverse_flag, s_d24_upload_x1;
 static int s_depth24_skip_up, s_up_nrects, s_d24_skip_fb, s_cpu_auth_dual, s_raster_ok = 1;
-static int s_hd_native_authority, s_pass_active, s_fg_drawing, s_depth_used;
+static int s_hd_native_authority, s_pass_active, s_fg_drawing, s_depth_used, s_screen_fresh;
 static uint16_t cpu, fbo, queued;
 static unsigned clears, flushes, syncs, invalidates;
 static char events[32]; static unsigned event_n;
@@ -88,6 +88,7 @@ static void upload_first_movie_word(uint16_t word) {
 }
 int main(void) {
     (void)g_b; (void)gr_display_mode_changed;
+    (void)s_screen_fresh; /* a video-memory write drops the screen copy */
     (void)s_fg_drawing; /* read by cpu_raster_required only while frame generation exists */
     fbo = 0x1234;
     gp1_display_mode(0x10);

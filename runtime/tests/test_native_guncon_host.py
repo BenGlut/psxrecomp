@@ -14,7 +14,8 @@ def main():
     source = (runtime/'src/main.cpp').read_text(encoding='utf-8')
     start = source.index('static bool guncon_seat_configured(void) {')
     end = source.index('\n}\n', source.index('static void sample_guncon_ports(void) {',start))+3
-    production = source[start:end]
+    point = source.index('static bool host_point_on_picture(')
+    production = source[point:source.index('\n}\n',point)+3]+'\n'+source[start:end]
     wire = (runtime/'tests/test_sio_guncon.c').read_text(encoding='utf-8')
     wire = wire[:wire.index('#ifndef SIO_DEVICE_GUNCON')]
     header = (runtime/'include/psx_keybinds.h').read_text(encoding='utf-8')
