@@ -265,16 +265,21 @@ typedef struct HdTexturePart {
  * different ones that hold it together (a page sent in two halves, a font sent
  * in strips). FOUND with *part_count 0: out_match, one picture. FOUND with
  * more: that many parts, each still whole in VRAM and replaced, all exact or
- * all indexed. The last line of the page may belong to none of them (a page of
- * 256 lines sent as 255): *bare_last_line is then 1 and that line has to come
- * from VRAM. Every other texel of the draw is in one part. */
+ * all indexed. Every texel of the draw is in one part, with two exceptions that
+ * *rest names. HD_TEXTURE_REST_LINE: the last line of the page belongs to none
+ * (a page of 256 lines sent as 255) and has to come from VRAM.
+ * HD_TEXTURE_REST_BLANK: a 16bpp draw reads past its parts, and every word
+ * there is zero, which is not drawn: the picture has to be transparent there
+ * (a picture shown by strips of the whole page, the margins cleared). */
+#define HD_TEXTURE_REST_LINE 1
+#define HD_TEXTURE_REST_BLANK 2
 int hd_texture_pack_match_parts(HdTexturePack* pack,
                                 const HdTextureDrawQuery* query,
                                 HdTextureMatch* out_match,
                                 HdTexturePart* parts,
                                 size_t part_capacity,
                                 size_t* part_count,
-                                int* bare_last_line);
+                                int* rest);
 
 /* Live GP0 draw adapter: derives page_x/page_y/depth from the PS1 texpage word
  * and applies the same deterministic residency/CLUT/UV match above. This keeps

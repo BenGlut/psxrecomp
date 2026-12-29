@@ -842,7 +842,7 @@ static int lease_beetle(const HdTextureMatch& match, GpuHdTextureImage* image,
  * once, whole, so that every draw over the same uploads uses the same result.
  * All of them have the same whole scale, or the draw stays native. */
 static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart* parts, size_t count,
-                           bool bare_last_line, GpuHdTextureImage* image, Lease& lease) {
+                           int rest, GpuHdTextureImage* image, Lease& lease) {
     const unsigned per_word = 4u >> query.depth;
     const bool indexed = parts[0].entry.palette_hash >= HD_TEXTURE_PALETTE_INDEXED8;
     unsigned x0 = 1024, y0 = 512, x1 = 0, y1 = 0;
@@ -850,8 +850,15 @@ static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart*
         x0 = std::min<unsigned>(x0, parts[i].x); x1 = std::max<unsigned>(x1, parts[i].x + parts[i].width_words);
         y0 = std::min<unsigned>(y0, parts[i].y); y1 = std::max<unsigned>(y1, parts[i].y + parts[i].height);
     }
+    const bool bare_last_line = rest == HD_TEXTURE_REST_LINE, blank = rest == HD_TEXTURE_REST_BLANK;
     const unsigned bare = unsigned{query.page_y} + query.v_last;
     if (bare_last_line) y1 = std::max(y1, bare + 1);
+    if (blank) {      /* transparent wherever the draw reads past the parts */
+        x0 = std::min<unsigned>(x0, query.page_x + query.u_first);
+        x1 = std::max<unsigned>(x1, query.page_x + query.u_last + 1);
+        y0 = std::min<unsigned>(y0, query.page_y + query.v_first);
+        y1 = std::max<unsigned>(y1, bare + 1);
+    }
     const unsigned source_width = (x1 - x0) * per_word, source_height = y1 - y0;
     image->source_width = source_width; image->source_height = source_height;
     image->origin_u = (static_cast<int>(x0) - query.page_x) * static_cast<int>(per_word);
@@ -862,7 +869,8 @@ static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart*
     image->alpha_mode = indexed ? 5 : own_blend ? 6 : 1;
 
     /* No hashed composition starts with this value: theirs is a page. */
-    std::vector<uint64_t> signature{UINT64_MAX, query.depth, bare_last_line};
+    std::vector<uint64_t> signature{UINT64_MAX, query.depth, static_cast<uint64_t>(rest),
+                                    (static_cast<uint64_t>(x1 - x0) << 32) | (y1 - y0)};
     for (size_t i = 0; i < count; ++i)
         signature.insert(signature.end(), {
             (static_cast<uint64_t>(parts[i].entry.texture_hash) << 32) | parts[i].entry.palette_hash,
@@ -957,15 +965,15 @@ static int acquire_several(const HdTextureDrawQuery& query, const HdTexturePart*
 static int acquire_beetle(const HdTextureDrawQuery& query, GpuHdTextureImage* image,
                           bool allow_gl_cache, std::unique_ptr<Lease>& lease) {
     HdTextureMatch match{};
-    std::array<HdTexturePart, kMaxParts> parts; size_t part_count = 0; int bare_last_line = 0;
+    std::array<HdTexturePart, kMaxParts> parts; size_t part_count = 0; int rest = 0;
     if (hd_texture_pack_match_parts(session->beetle, &query, &match, parts.data(), parts.size(),
-                                    &part_count, &bare_last_line) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+                                    &part_count, &rest) != HD_TEXTURE_LOOKUP_FOUND) return 0;
     lease.reset(new (std::nothrow) Lease);
     if (!lease) return 0;
     ++session->diag.matched_draws;
     if (part_count) {
         try {
-            return acquire_several(query, parts.data(), part_count, bare_last_line != 0, image, *lease);
+            return acquire_several(query, parts.data(), part_count, rest, image, *lease);
         } catch (const std::exception&) { return 0; }
     }
     if (!lease_beetle(match, image, allow_gl_cache, lease)) return 0;
