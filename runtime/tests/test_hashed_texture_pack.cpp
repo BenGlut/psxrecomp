@@ -298,6 +298,12 @@ void upload(const fs::path& root) {
     hashed_texture_pack_reset_tracking(pack.get());
     check(hashed_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_NONE,"savestate/reset clears upload identity");
     check(!hashed_texture_pack_track_upload(pack.get(),1023,0,2,1,vram.data(),vram.size()),"wrapped upload explicitly falls back");
+    place(vram,962,257,4,words(8));
+    check(hashed_texture_pack_track_upload(pack.get(),962,257,4,2,vram.data(),vram.size()),"track an upload near the right edge");
+    q = query(vram,960,256,2,4,5,1,2);
+    check(hashed_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND,"a page past the right edge matches texels inside VRAM");
+    q.u_first = 62; q.u_last = 65;
+    check(hashed_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_NONE,"texels past the right edge fall back");
 }
 
 void reload_tracking(const fs::path& root) {
