@@ -974,7 +974,7 @@ void upload_index_collect(const HdTexturePack* pack, const RectList& query,
 /* The different uploads that hold `wanted` together: see hd_texture_pack.h. */
 int match_several(const HdTexturePack* pack, const HdTextureDrawQuery& query, const Rect& wanted,
                   uint32_t palette_hash, const uint64_t* serials, size_t serial_count,
-                  HdTexturePart* parts, size_t capacity, size_t* part_count, int* bare_last_line) {
+                  HdTexturePart* parts, size_t capacity, size_t* part_count, int* rest) {
     size_t count = 0;
     std::vector<Rect> uncovered{wanted};
     for (size_t i = 0; i < serial_count; ++i) {
@@ -1018,9 +1018,18 @@ int match_several(const HdTexturePack* pack, const HdTextureDrawQuery& query, co
     if (count == 0) return HD_TEXTURE_LOOKUP_NONE;
     const unsigned last_line = wanted.y + wanted.height - 1;
     if (!uncovered.empty()) {
-        if (query.v_last != 255 || wanted.height < 2) return HD_TEXTURE_LOOKUP_NONE;
-        for (const Rect& piece : uncovered) if (piece.y != last_line) return HD_TEXTURE_LOOKUP_NONE;
-        *bare_last_line = 1;
+        /* A 16bpp word of zero is not drawn: margins of zeros need no picture. */
+        bool blank = query.depth == HD_TEXTURE_DEPTH_16BPP;
+        for (const Rect& piece : uncovered)
+            for (unsigned y = piece.y; blank && y < unsigned(piece.y + piece.height); ++y)
+                for (unsigned x = piece.x; blank && x < unsigned(piece.x + piece.width); ++x)
+                    blank = query.vram[size_t{y} * kVramWidth + x] == 0;
+        if (blank) *rest = HD_TEXTURE_REST_BLANK;
+        else {
+            if (query.v_last != 255 || wanted.height < 2) return HD_TEXTURE_LOOKUP_NONE;
+            for (const Rect& piece : uncovered) if (piece.y != last_line) return HD_TEXTURE_LOOKUP_NONE;
+            *rest = HD_TEXTURE_REST_LINE;
+        }
     }
     *part_count = count;
     return HD_TEXTURE_LOOKUP_FOUND;
@@ -1730,9 +1739,9 @@ int hd_texture_pack_match_parts(HdTexturePack* pack,
                                 HdTexturePart* parts,
                                 size_t part_capacity,
                                 size_t* part_count,
-                                int* bare_last_line) {
+                                int* rest) {
     if (part_count) *part_count = 0;
-    if (bare_last_line) *bare_last_line = 0;
+    if (rest) *rest = 0;
     if (out_match) std::memset(out_match, 0, sizeof(*out_match));
     if (!pack || !query || query->depth > HD_TEXTURE_DEPTH_16BPP ||
         !query->vram || query->vram_word_count < kVramWords)
@@ -1825,9 +1834,9 @@ int hd_texture_pack_match_parts(HdTexturePack* pack,
             candidate_entry = &record->second;
         }
     }
-    if (!candidate && parts && part_count && bare_last_line && wanted_list.count == 1)
+    if (!candidate && parts && part_count && rest && wanted_list.count == 1)
         return match_several(pack, *query, *wanted_list.begin(), palette_hash, candidate_serials,
-                             candidate_count, parts, part_capacity, part_count, bare_last_line);
+                             candidate_count, parts, part_capacity, part_count, rest);
     if (!candidate || !candidate_entry) return HD_TEXTURE_LOOKUP_NONE;
 
     if (out_match) {

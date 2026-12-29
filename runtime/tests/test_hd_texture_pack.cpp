@@ -841,6 +841,19 @@ void test_several_uploads() {
     check(match() == HD_TEXTURE_LOOKUP_FOUND && count == 2 && bare == 1, "the last line of the page may be bare");
     upload(0, 512, 502); upload(1, 520, 502);
     check(match() == HD_TEXTURE_LOOKUP_NONE && !bare, "two bare lines: native");
+
+    /* A 16bpp picture in a cleared page, read by a strip that goes past it. */
+    write_test_png(files / padded_key_name(hash[3], 0), 8, 8);
+    hd_texture_pack_destroy(pack);
+    pack = open_pack(root);
+    if (!pack) return;
+    hd_texture_pack_track_upload(pack, 640, 40, 8, 8, words[3].data(), 64, nullptr);
+    q = {}; q.page_x = 640; q.depth = HD_TEXTURE_DEPTH_16BPP; q.u_first = 0; q.u_last = 11; q.v_last = 63;
+    q.vram = vram.data(); q.vram_word_count = vram.size();
+    check(match() == HD_TEXTURE_LOOKUP_FOUND && count == 1 && bare == HD_TEXTURE_REST_BLANK && parts[0].x == 640 &&
+              parts[0].y == 40, "zeros around a 16bpp picture need no picture of their own");
+    vram[10u * 1024u + 650] = 0x8000;
+    check(match() == HD_TEXTURE_LOOKUP_NONE && !bare, "a word that is drawn and held by no upload: native");
     hd_texture_pack_destroy(pack);
 }
 
