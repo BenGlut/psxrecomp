@@ -43,6 +43,10 @@ typedef struct GpuHdTextureDiag {
     uint64_t gl_uploads, gl_evictions;
     uint64_t decoded_images, decode_evictions, decoded_bytes;
     uint64_t displayed_pictures;   /* uploads shown in HD without a draw */
+    /* Compositions held now, their bytes, those dropped to make room, and
+     * those (and their bytes) asked for since the previous reading. */
+    uint64_t composition_kept, composition_bytes, composition_dropped;
+    uint64_t composition_used, composition_used_bytes;
 } GpuHdTextureDiag;
 void gpu_hd_textures_get_diag(GpuHdTextureDiag* out);
 void gpu_hd_textures_note_applied(void);
