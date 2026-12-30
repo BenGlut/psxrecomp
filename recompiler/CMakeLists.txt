@@ -1302,6 +1302,13 @@ if(BUILD_TESTING)
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_cli_rebuild_host.py
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        # Linux: a tcc source that cannot be fetched leaves a player who has a
+        # compiler with everything the runtime needs to compile the game's code.
+        add_test(
+            NAME toolchain_without_tcc
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_toolchain_without_tcc.py
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         # Build children read CMake's UTF-8 batch files from any folder.
         add_test(
             NAME utf8_console
