@@ -2405,7 +2405,9 @@ def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progr
     true for every player build (wave-5 F1), and name the compiler the wizard already has so
     shards get an optimising compiler instead of tcc (F2). Best effort: a failure leaves the
     product playable with overlays interpreted, and says so."""
+    note = exe_dir / "overlay_toolchain_error.txt"
     try:
+        note.unlink(missing_ok=True)
         fw = framework_root(project_root)
         tools_dir = fw / "tools"
         inc_dir = fw / "runtime" / "include"
@@ -2420,7 +2422,8 @@ def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progr
         mingw_bin = game_emitter.parent if (game_emitter.parent / "libgcc_s_seh-1.dll").is_file() else None
         tk = Path(release_stage.stage_toolchain(
             str(exe_dir), str(game_emitter.parent), str(tools_dir), str(inc_dir), str(dl_cache),
-            mingw_bin=str(mingw_bin) if mingw_bin else None, log=progress.log))
+            mingw_bin=str(mingw_bin) if mingw_bin else None, log=progress.log,
+            tcc_optional=overlay_compiler(project_root) is not None))
         # The stale-recompiler check compares the emitter's codegen hash with the runtime's tag.
         for cand in (exe_dir / "psxrecomp_codegen_include" / "overlay_codegen_hash.h",
                      inc_dir / "overlay_codegen_hash.h"):
@@ -2436,6 +2439,10 @@ def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progr
         return tk
     except Exception as exc:  # noqa: BLE001
         progress.log(f"WARNING: overlay toolchain staging failed; overlays will run interpreted: {exc}")
+        try:  # the progress log is gone once the game opens; this stays for a bug report
+            note.write_text(f"The game will run slowly: its code could not be prepared.\n{exc}\n", encoding="utf-8")
+        except OSError:
+            pass
         return None
 
 

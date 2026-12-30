@@ -781,7 +781,8 @@ def stage_linux_tcc(toolchain, dl_cache, pins, log=print):
 
 
 def stage_toolchain(stage, recomp_dir, recomp_tools, recomp_include, dl_cache,
-                    platform_tag=None, mingw_bin=None, log=print):
+                    platform_tag=None, mingw_bin=None, log=print,
+                    tcc_optional=False):
     """Stage the self-contained overlay toolchain (interpreter + recompiler +
     headers, plus tcc where a prebuilt one is published).
 
@@ -792,6 +793,10 @@ def stage_toolchain(stage, recomp_dir, recomp_tools, recomp_include, dl_cache,
     `grep -c overlay_toolchain` = 0 in all three forked package_appimage.sh),
     so on Linux neither the AOT cache nor the capture-and-compile fail-safe
     could extend itself.
+
+    tcc_optional: the machine has an optimising compiler of its own (a player's
+    self-compile kit): a tcc failure is then logged, not fatal. Packagers keep
+    the default, so a released bundle never lacks it.
     """
     platform_tag = platform_tag or host_platform_tag()
     if platform_tag not in TOOLCHAIN_PINS:
@@ -828,21 +833,6 @@ def stage_toolchain(stage, recomp_dir, recomp_tools, recomp_include, dl_cache,
                 removed += 1
         log('Omitted unused pip Windows launcher resources from Linux Python: %d'
             % removed)
-
-    if pins['tcc_url']:
-        tcc_archive = get_pinned_archive(
-            pins['tcc_url'], pins['tcc_sha256'],
-            os.path.join(dl_cache, _url_basename(pins['tcc_url'])), log=log)
-        tcc_tmp = os.path.join(dl_cache, 'tcc_extract')
-        if os.path.isdir(tcc_tmp):
-            shutil.rmtree(tcc_tmp)
-        _extract_zip(tcc_archive, tcc_tmp)
-        inner = os.path.join(tcc_tmp, 'tcc')
-        shutil.copytree(inner if os.path.isdir(inner) else tcc_tmp,
-                        os.path.join(toolchain, 'tcc'), dirs_exist_ok=True)
-        stage_tcc_notice(os.path.join(toolchain, 'tcc'), pins)
-    elif pins.get('tcc_source_url'):
-        stage_linux_tcc(toolchain, dl_cache, pins, log=log)
 
     recompiler = TOOLCHAIN_RECOMPILER[platform_tag]
     src_recompiler = os.path.join(recomp_dir, recompiler)
@@ -931,6 +921,34 @@ def stage_toolchain(stage, recomp_dir, recomp_tools, recomp_include, dl_cache,
              '  Build the runtime target first, then re-run the packager.'
              % os.path.relpath(hash_header, toolchain))
 
+    # Last, after everything the runtime cannot do without: a player who has gcc
+    # or clang never uses tcc, so a tcc source that cannot be fetched or built
+    # must not take the recompiler and compile_overlays.py down with it. Before,
+    # one failed download left overlay_toolchain/ with python alone, and the game
+    # ran interpreted.
+    tcc_staged = False
+    try:
+        if pins['tcc_url']:
+            tcc_archive = get_pinned_archive(
+                pins['tcc_url'], pins['tcc_sha256'],
+                os.path.join(dl_cache, _url_basename(pins['tcc_url'])), log=log)
+            tcc_tmp = os.path.join(dl_cache, 'tcc_extract')
+            if os.path.isdir(tcc_tmp):
+                shutil.rmtree(tcc_tmp)
+            _extract_zip(tcc_archive, tcc_tmp)
+            inner = os.path.join(tcc_tmp, 'tcc')
+            shutil.copytree(inner if os.path.isdir(inner) else tcc_tmp,
+                            os.path.join(toolchain, 'tcc'), dirs_exist_ok=True)
+            stage_tcc_notice(os.path.join(toolchain, 'tcc'), pins)
+        elif pins.get('tcc_source_url'):
+            stage_linux_tcc(toolchain, dl_cache, pins, log=log)
+        tcc_staged = bool(pins['tcc_url'] or pins.get('tcc_source_url'))
+    except Exception as exc:  # noqa: BLE001
+        if not tcc_optional:
+            raise
+        shutil.rmtree(os.path.join(toolchain, 'tcc'), ignore_errors=True)
+        log('WARNING: tcc not staged, the system compiler is used alone: %s' % exc)
+
     # lstat, and skip symlinks. os.path.getsize() follows them, and a
     # relocatable CPython is dense with them -- the staged Linux toolchain has
     # over a thousand, so following them reported ~110 MB for a tree that is
@@ -951,7 +969,7 @@ def stage_toolchain(stage, recomp_dir, recomp_tools, recomp_include, dl_cache,
             total += st.st_size
     log('Bundled overlay toolchain (pinned python%s + recompiler + BIOS emitter + headers): '
         '~%d MB in %d file(s) + %d symlink(s)'
-        % (' + tcc' if (pins['tcc_url'] or pins.get('tcc_source_url')) else '',
+        % (' + tcc' if tcc_staged else '',
            total // (1 << 20),
            sum(len(f) for _r, _d, f in os.walk(toolchain)) - links, links))
     return toolchain
