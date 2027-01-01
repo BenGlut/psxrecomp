@@ -1510,6 +1510,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     # Generic external replacement-pack core. The renderer integration is a
     # separate consumer; this target pins pack discovery, deterministic keying,
     # VRAM residency, portable tracking state, and bounded asynchronous decode.
+    add_executable(hd_upload_rows_test tests/test_hd_upload_rows.cpp src/crc32.c)
+    target_include_directories(hd_upload_rows_test PRIVATE include)
+    add_test(NAME hd_upload_rows_test COMMAND hd_upload_rows_test)
     add_executable(composition_cache_test tests/test_composition_cache.cpp)
     target_include_directories(composition_cache_test PRIVATE include)
     add_test(NAME composition_cache_test COMMAND composition_cache_test)

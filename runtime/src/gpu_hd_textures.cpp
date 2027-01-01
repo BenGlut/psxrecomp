@@ -1,5 +1,6 @@
 #include "psx_path_utf8.h"
 #include "composition_cache.h"
+#include "hd_upload_rows.hpp"
 #include "gpu_hd_textures.h"
 #include "gpu_gl_renderer.h"
 #include "hd_texture_pack.h"
@@ -142,6 +143,7 @@ struct Session {
     /* CRC-32 packs only. VRAM copies have a list of their own: a game that
      * copies sprites to ever new places must not push the uploads out. */
     LearnedRects learned{2048}, learned_copies{256};
+    psx_hd::UploadRows upload_rows;
     GpuHdTextureDiag diag{};
     ~Session() { hd_texture_pack_destroy(beetle); hashed_texture_pack_destroy(hashed); }
 };
@@ -608,6 +610,7 @@ extern "C" void gpu_hd_textures_set_vram(const uint16_t* vram) {
     if (!vram || std::all_of(vram, vram + kVramWords, [](uint16_t w) { return w == 0; })) gpu_hd_textures_reset_tracking();
 }
 extern "C" void gpu_hd_textures_reset_tracking(void) {
+    if (session) session->upload_rows.clear();
     if (!session) return;
     gl_renderer_clear_hd_texture_cache();
     session->compositions.clear();
@@ -732,8 +735,25 @@ extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height
     const LearnedRects::Rect rect{uint16_t(x & 1023), uint16_t(y & 511),
                                   uint16_t(width), uint16_t(height)};
     if (hd_texture_pack_has_texture(session->beetle, hash)) {
+        session->upload_rows.clear();
         session->learned.learn(rect);
         return;
+    }
+    /* Some libraries transfer one image as consecutive single-row uploads.
+     * Their row hashes cannot name the complete replacement. Only readmit a
+     * bounded run after its full key and every current VRAM word agree. */
+    auto& rows = session->upload_rows;
+    if (rows.push(x & 1023, y & 511, width, height, applied.get())) {
+        const uint32_t whole_hash = rows.hash();
+        if (hd_texture_pack_has_texture(session->beetle, whole_hash)) {
+            if (rows.unchanged(native_vram, kVramWords)) {
+                hd_texture_pack_track_upload(session->beetle, rows.x, rows.y,
+                    rows.width, rows.height, rows.words.data(), rows.words.size(), nullptr);
+                session->learned.learn({uint16_t(rows.x), uint16_t(rows.y),
+                                       uint16_t(rows.width), uint16_t(rows.height)});
+            }
+            rows.clear();
+        }
     }
     /* The game may have saved an area of VRAM and be putting it back in other
      * blocks than the original uploads: look for those again. */

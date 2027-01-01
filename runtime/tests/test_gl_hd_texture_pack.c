@@ -1357,6 +1357,54 @@ int main(int argc,char** argv) {
     check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"Beetle session opens");
     state(); gr_vram_transfer_in(512,0,4,4,source_words);
     wait_ready(0);
+    /* One picture sent as rows: grant whole-image provenance only after a
+     * complete key and every current native word agree. No game data. */
+    {
+        const int row_bounds[4]={0,0,3,3}; GpuHdTextureImage row_image={0};
+        gpu_hd_textures_shutdown();
+        check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"fresh session for row-prefix check");
+        state();
+        for(int row=0;row<4;++row) {
+            gr_vram_upload_begin(512,row,4,1);
+            gr_vram_upload_commit(512,row,4,1,source_words+row*4);
+            if(row<3) {
+                check(!gpu_hd_textures_acquire_draw(texture_page,0,0,row_bounds,0,0,&row_image),
+                      "row prefix has no whole-picture replacement");
+                gpu_hd_textures_release_image(&row_image);
+            }
+        }
+        wait_ready(0);
+        check(gpu_hd_textures_acquire_draw(texture_page,0,0,row_bounds,0,0,&row_image),
+              "consecutive rows restore the complete picture key");
+        check(row_image.rgba && row_image.width==16 && row_image.height==16 &&
+              !memcmp(row_image.rgba,beetle_rgba,sizeof(beetle_rgba)),
+              "row-assembled picture uses the exact existing replacement");
+        gpu_hd_textures_release_image(&row_image);
+        for(int row=0;row<4;++row) for(int col=0;col<4;++col)
+            check(vram[row*1024+512+col]==source_words[row*4+col],"row admission preserves native words");
+        gpu_hd_textures_shutdown();
+        check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"fresh session for missing-row check");
+        state();
+        for(int row=0;row<4;++row) if(row!=1) {
+            gr_vram_upload_begin(512,row,4,1);
+            gr_vram_upload_commit(512,row,4,1,source_words+row*4);
+        }
+        check(!gpu_hd_textures_acquire_draw(texture_page,0,0,row_bounds,0,0,&row_image),
+              "missing row cannot borrow already resident pixels");
+        gpu_hd_textures_release_image(&row_image);
+        gpu_hd_textures_shutdown();
+        check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"fresh session for changed-row check");
+        state();
+        for(int row=0;row<4;++row) {
+            gr_vram_upload_begin(512,row,4,1);
+            gr_vram_upload_commit(512,row,4,1,source_words+row*4);
+            if(row==0) gr_vram_write(512,0,(uint16_t)(source_words[0]^1));
+        }
+        check(!gpu_hd_textures_acquire_draw(texture_page,0,0,row_bounds,0,0,&row_image),
+              "changed earlier row refuses stale whole-picture provenance");
+        gpu_hd_textures_release_image(&row_image);
+        state(); gr_vram_transfer_in(512,0,4,4,source_words); wait_ready(0);
+    }
     gr_vram_transfer_in(516,0,4,4,source_words);
     gr_fill_rect(0,0,16,16,0x03e0);
     gr_draw_textured_rect(4,4,2,4,5,0,0,0,texture_page); capture();

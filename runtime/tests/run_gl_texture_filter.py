@@ -64,6 +64,8 @@ def main():
     for name,source in sources:
         obj=out/(name+'.o'); run([args.cc,*flags,'-c',source,'-o',obj]); objects.append(obj)
     if args.hd_pack:
+        obj=out/'crc.o'
+        run([args.cc,*flags,'-c',fw/'runtime/src/crc32.c','-o',obj]); objects.append(obj)
         if not args.cxx: parser.error('--hd-pack requires --cxx')
         if not args.webp_include or not args.webp_decoder:
             parser.error('--hd-pack requires --webp-include and --webp-decoder')
