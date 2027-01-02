@@ -32,6 +32,8 @@ void gl_renderer_forget_texture_bank_range(uint16_t first, uint32_t count);
  * Both entry points drain pending draws before changing or deleting textures. */
 void gl_renderer_set_hd_texture_mode(int enabled);
 void gl_renderer_clear_hd_texture_cache(void);
+/* VRAM reset only; the pack and its immutable startup images are unchanged. */
+void gl_renderer_reset_hd_tracking(void);
 /* Drain the presenter before reading its HD movie diagnostics. */
 int gl_renderer_fmv_hd_debug_json(char *out, size_t capacity);
 /* Only on the renderer thread, before the immediately following HD draw. */

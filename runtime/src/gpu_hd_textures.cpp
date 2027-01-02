@@ -594,6 +594,36 @@ extern "C" int gpu_hd_textures_debug_uploads_at(int x, int y, char* out, size_t 
     return session ? hd_texture_pack_debug_uploads_at(session->beetle, (unsigned)x, (unsigned)y, out, cap) : 0;
 }
 extern "C" void gpu_hd_textures_note_applied(void) { if (session) ++session->diag.applied_draws; }
+extern "C" void gpu_hd_textures_preload_gl(size_t budget, unsigned limit,
+                                            int (*upload)(const GpuHdTextureImage*)) {
+    if (!session || !session->replacements || !upload) return;
+    size_t cursor = 0;
+    auto* pack = session->hashed;
+    // Only expand already resident images, one at a time. A skipped image
+    // remains eligible for ordinary first-draw acquisition.
+    while (limit && budget) {
+        const uint64_t id = psx_texpreload::next_startup(pack, cursor);
+        if (!id) break;
+        std::shared_ptr<const psx_texpreload::Image> source;
+        if (psx_texpreload::acquire_source(pack, id, source) != HD_TEXTURE_LOOKUP_FOUND) continue;
+        const size_t bytes = source->rgba_bytes();
+        if (!bytes || bytes > budget) continue;
+        --limit;
+        budget -= bytes;
+        HashedTexturePixels pixels{};
+        if (hashed_texture_pack_acquire_decoded(pack, id, &pixels) != HD_TEXTURE_LOOKUP_FOUND) continue;
+        GpuHdTextureImage image{};
+        image.rgba = pixels.rgba;
+        image.stride = pixels.stride;
+        image.width = image.source_width = pixels.width;
+        image.height = image.source_height = pixels.height;
+        image.cache_key = id;
+        image.generation = generation;
+        const int ok = upload(&image);
+        hashed_texture_pixels_release(&pixels);
+        if (!ok) break;
+    }
+}
 extern "C" void gpu_hd_textures_note_gl_cache(int eviction) {
     if (session) {
         if (eviction) ++session->diag.gl_evictions;
@@ -612,7 +642,7 @@ extern "C" void gpu_hd_textures_set_vram(const uint16_t* vram) {
 extern "C" void gpu_hd_textures_reset_tracking(void) {
     if (session) session->upload_rows.clear();
     if (!session) return;
-    gl_renderer_clear_hd_texture_cache();
+    gl_renderer_reset_hd_tracking();
     session->compositions.clear();
     session->copy_pending = false;
     hd_texture_pack_reset_tracking(session->beetle);

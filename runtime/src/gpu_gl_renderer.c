@@ -4019,6 +4019,7 @@ static size_t hd_gl_cache_budget(void) {
 typedef struct HdGlTexture {
     uint64_t generation, key;
     uint64_t last_use;
+    int startup;
     GLuint texture;
     size_t bytes;
     uint32_t width, height;
@@ -4045,22 +4046,29 @@ static int hd_gl_find(uint64_t key, uint64_t generation) {
     return -1;
 }
 
-void gl_renderer_clear_hd_texture_cache(void) {
+static void clear_hd_cache(int keep_startup) {
     /* Pack (re)configuration: the render thread must be idle before the
      * session and its replacement textures change. */
     GL_RT_SYNC("clear_hd_texture_cache");
     s_mmv3_title.valid = 0;
     flush_flat_batch(); flush_tex_batch(); hiw_flush_queue();
+    s_hd_gl_cache_bytes = 0;
     for (int i = 0; i < HD_GL_CACHE_CAP; ++i) {
-        if (s_ctx && s_hd_gl_cache[i].texture)
-            glDeleteTextures(1, &s_hd_gl_cache[i].texture);
+        HdGlTexture* entry = &s_hd_gl_cache[i];
+        if (keep_startup && entry->texture && entry->startup) {
+            s_hd_gl_cache_bytes += entry->bytes;
+            continue;
+        }
+        if (s_ctx && entry->texture) glDeleteTextures(1, &entry->texture);
+        memset(entry, 0, sizeof(*entry));
     }
-    memset(s_hd_gl_cache, 0, sizeof(s_hd_gl_cache));
     memset(s_hd_gl_hint, 0, sizeof(s_hd_gl_hint));
     mmv3_surface_clear();
-    s_hd_gl_cache_bytes = 0; s_tb_hd_tex = 0;
+    s_tb_hd_tex = 0;
     mmv3_backdrop_reset(&s_mmv3_map);
 }
+void gl_renderer_clear_hd_texture_cache(void) { clear_hd_cache(0); }
+void gl_renderer_reset_hd_tracking(void) { clear_hd_cache(1); }
 int gl_renderer_hd_texture_cached(uint64_t key, uint64_t generation,
                                  uint32_t* width, uint32_t* height) {
     const int i = hd_gl_find(key, generation);
@@ -4123,6 +4131,26 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
     texture->width = image->width; texture->height = image->height;
     gpu_hd_textures_note_gl_cache(0);
     return texture->texture;
+}
+
+/* The context is current here, before the render thread and the first
+ * guest frame. Reuse the normal transfer, mip chain and eviction policy. */
+static int preload_hd_texture(const GpuHdTextureImage* image) {
+    GLint active, binding, row_length;
+    glGetIntegerv(0x84E0 /* GL_ACTIVE_TEXTURE */, &active);
+    p_glActiveTexture(PSXGL_TEXTURE0 + 2);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+    glGetIntegerv(PSXGL_UNPACK_ROW_LENGTH, &row_length);
+    const GLuint name = hd_gl_texture(image);
+    glPixelStorei(PSXGL_UNPACK_ROW_LENGTH, row_length);
+    p_glActiveTexture(PSXGL_TEXTURE0 + 2);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)binding);
+    p_glActiveTexture((GLenum)active);
+    if (!name) return 0;
+    const int slot = hd_gl_find(image->cache_key, image->generation);
+    if (slot < 0) return 0;
+    s_hd_gl_cache[slot].startup = 1;
+    return 1;
 }
 
 /* Sampler units are program state, not batch state. This retains the old
@@ -7200,6 +7228,8 @@ static int init_gpu_raster(void) {
 
     s_raster_ok = 1;
     dyn_context_ready();
+    /* Cap speculative base pixels at one quarter of the normal cache. */
+    gpu_hd_textures_preload_gl(HD_GL_CACHE_BUDGET / 4, 64, preload_hd_texture);
     gl_perf_init();   /* frame_perf GPU/CPU phase timing (no-op if queries absent) */
     if (s_cpu_auth_dual) {
         fprintf(stdout, "psxrecomp: GL GPU pipeline ready (dual-raster, "

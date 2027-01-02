@@ -114,6 +114,35 @@ bool decode_fails(HashedTexturePack* pack, uint64_t id) {
     return status == HD_TEXTURE_LOOKUP_ERROR;
 }
 
+void startup_preload(const fs::path& root) {
+    namespace tp = psx_texpreload;
+    const auto folder = root / "replacements";
+    const char* first = "texupload-C16-000CA76CB9B329DC-4x2-2-0-2x2.png";
+    const char* second = "texpage-P4-3631D2A04EC85311-9CBCDEA9305D7528-64x256-4-2-8x2-P0-15.png";
+    png(folder / first);
+    png(folder / "nested" / "preload" / second, 16, 4);
+    {
+        auto pack = create(root);
+        size_t cursor = 0;
+        check(!tp::next_startup(pack.get(), cursor), "no implicit startup images");
+    }
+    png(folder / "preload" / first); // Duplicate: never choose one arbitrarily.
+    fs::rename(folder / "nested" / "preload" / second, folder / "preload" / second);
+    auto pack = create(root);
+    HdTexturePreloadResult stats{};
+    hashed_texture_pack_preload(pack.get(), size_t(1) << 20, 1, &stats);
+    size_t cursor = 0;
+    const auto id = tp::next_startup(pack.get(), cursor);
+    HashedTexturePixels pixels{};
+    check(id && hashed_texture_pack_acquire_decoded(pack.get(), id, &pixels) == HD_TEXTURE_LOOKUP_FOUND &&
+          pixels.width == 16 && pixels.height == 4, "startup ID selects the requested image");
+    hashed_texture_pixels_release(&pixels);
+    check(!tp::next_startup(pack.get(), cursor), "ambiguous startup image skipped");
+    hashed_texture_pack_reset_tracking(pack.get());
+    cursor = 0;
+    check(id == tp::next_startup(pack.get(), cursor), "VRAM reset preserves immutable pack identity");
+}
+
 void preload(const fs::path& root) {
     namespace tp = psx_texpreload;
     const char* name = "texpage-P4-3631D2A04EC85311-9CBCDEA9305D7528-64x256-4-2-8x2-P0-15.png";
@@ -869,6 +898,7 @@ int main(int argc, char** argv) {
         palettes(root/"palettes"); st_alias_duplicates(root/"keys"); failed_payloads(root/"invalid"); dumping(root/"dump");
         official_binary_oracle(root/"official-oracle"); defaults_and_options(root/"defaults");
         immutable_palettes_and_pages(root/"snapshots"); split_coalesce_copy_parts(root/"lifecycle"); copied_pack_ownership(root/"ownership");
+        startup_preload(root/"startup");
         resident_checkpoint(root/"resident"); preload(root/"preload"); preload_pool();
         release_while_another_source_splits(root/"release-split");
         for (unsigned seed = 1; seed <= 4; ++seed) {

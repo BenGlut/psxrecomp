@@ -116,6 +116,9 @@ typedef struct GpuHdTextureImage {
     int alpha_mode;
     void* lease;
 } GpuHdTextureImage;
+/* Startup only. Pixels are borrowed until the callback returns. */
+void gpu_hd_textures_preload_gl(size_t budget, unsigned limit,
+                                int (*upload)(const GpuHdTextureImage*));
 
 /* Inclusive page-UV bounds, before native raster writes the destination.
  * Texture-window masks are applied to the queried footprint. Pending decode,

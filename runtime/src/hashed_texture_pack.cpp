@@ -368,6 +368,7 @@ struct HashedTexturePack {
     mutable std::string reported_diagnostic;
     fs::path replacements, dumps;
     std::vector<Entry> entries;
+    std::vector<size_t> startup;
     std::array<std::unordered_map<uint64_t, std::vector<size_t>>, 3> uploads_by_hash;
     std::array<std::unordered_map<uint64_t, PageGroup>, 3> page_groups;
     std::unordered_map<std::string, size_t> by_name;
@@ -395,6 +396,14 @@ struct HashedTexturePack {
         std::chrono::steady_clock::now() + std::chrono::seconds(1);
     Worker worker;
 };
+
+uint64_t psx_texpreload::next_startup(HashedTexturePack* pack, size_t& cursor) {
+    while (pack && cursor < pack->startup.size()) {
+        const size_t index = pack->startup[cursor++];
+        if (!pack->entries[index].ambiguous) return index + 1;
+    }
+    return 0;
+}
 
 int psx_texpreload::acquire_source(HashedTexturePack* pack, uint64_t id,
                                    std::shared_ptr<const Image>& source) {
@@ -432,6 +441,9 @@ void add_entry(HashedTexturePack& p, const HashedTextureKey& key, const fs::path
         group.texels = {key.offset_x, key.offset_y, key.width, key.height};
         group.hashes[key.source_hash].push_back(p.entries.size());
     }
+    // Opt in by moving an existing file to replacements/preload/.
+    if (path.parent_path().filename() == "preload" && path.parent_path().parent_path() == p.replacements)
+        p.startup.push_back(p.entries.size());
     p.entries.push_back({key, psx_path::utf8(path), false});
 }
 uint64_t cached_hash(HashedTexturePack& p, const HdTextureDrawQuery& q, Rect r) {
