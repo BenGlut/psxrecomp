@@ -384,10 +384,11 @@ static int configure_pack(const char* root, int replacements,
             HashedTexturePackInfo hashed_info{};
             hashed_texture_pack_get_info(next->hashed, &hashed_info);
             next->hashed_count = hashed_info.replacement_count;
-            /* Numeric names put where hashed names go are still a pack. A folder
-             * with hashed pictures keeps theirs. */
+            /* Numeric names put where hashed names go are still a pack, also
+             * beside hashed pictures: a draw is looked up in the hashed ones
+             * first. */
             char ignored[256]{};
-            if (!next->beetle && !next->hashed_count)
+            if (!next->beetle)
                 hd_texture_pack_create(psx_path::utf8(std::filesystem::u8path(root) / "replacements").c_str(),
                                        &next->beetle, ignored, sizeof(ignored));
         }
