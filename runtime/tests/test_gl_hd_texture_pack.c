@@ -89,7 +89,7 @@ static void pack_parts(const char* root) {
     part_png(root,&key,8,4,2);
 }
 
-static void pack_png(const char* root,int st) {
+static void pack_png(const char* root,int st,int startup) {
     HashedTextureKey key={0};
     key.source_hash=hashed_texture_hash_words_le(source_words,16);
     key.source_width_words=4; key.source_height=4;
@@ -97,7 +97,7 @@ static void pack_png(const char* root,int st) {
     key.depth=HD_TEXTURE_DEPTH_16BPP; key.semitransparent=st;
     char stem[256],path[2048];
     check(hashed_texture_format_name(&key,stem,sizeof(stem)),"fixture filename");
-    snprintf(path,sizeof(path),"%s/replacements/%s.png",root,stem);
+    snprintf(path,sizeof(path),"%s/replacements/%s%s.png",root,startup?"preload/":"",stem);
     uint8_t rgba[16*16*4];
     for(int y=0;y<16;++y) for(int x=0;x<16;++x) {
         uint8_t* at=rgba+(y*16+x)*4;
@@ -325,6 +325,12 @@ static void adv_hd_cases(const char* root) {
     gl_renderer_render_thread_stop();
     check(!memcmp(&vram[104*1024+256],done,sizeof(done)),"ADV2: stop keeps the committed upload");
 }
+static int startup_attempts, startup_rejections;
+static int try_upload(const GpuHdTextureImage* image) {
+    check(image->rgba && image->width==16 && image->height==16,"startup borrows full pixels");
+    return ++startup_attempts > startup_rejections;
+}
+
 static void wait_ready(int st) {
     const int bounds[4]={0,0,3,3};
     int ready=0;
@@ -1224,7 +1230,7 @@ int main(int argc,char** argv) {
     gpu_hd_textures_toggle_preview();
     check(!gpu_hd_textures_native_preview(),"preview without a pack is a no-op");
     for(int i=0;i<16;++i) source_words[i]=i%4==3?0:i%4==2?0x8000:i%4==1?0x83e0:0x03e0;
-    pack_png(argv[1],0); pack_png(argv[1],1);pack_parts(argv[1]);pack_config(argv[1],0);
+    pack_png(argv[1],0,1); pack_png(argv[1],1,1);pack_parts(argv[1]);pack_config(argv[1],0);
     gr_set_backend(GR_BACKEND_SOFTWARE); gr_init(reference);
     sw_set_faithful_authority(1); native_scene(); sw_set_faithful_authority(0);
     if(SDL_Init(SDL_INIT_VIDEO)!=0) return 2;
@@ -1236,10 +1242,36 @@ int main(int argc,char** argv) {
     gr_set_backend(GR_BACKEND_OPENGL); gr_init(vram); gr_set_scale(4);
     char error[512]={0};
     check(gpu_hd_textures_configure(argv[1],1,1,error,sizeof(error)),error);
+    /* Two candidates, space for exactly one success. */
+    const size_t bytes=16*16*4;
+    gpu_hd_textures_preload_gl(bytes,2,try_upload);
+    check(startup_attempts==1,"successful upload consumes bytes");
+    startup_attempts=0;
+    gpu_hd_textures_preload_gl(2*bytes,1,try_upload);
+    check(startup_attempts==1,"successful upload consumes a slot");
+    startup_attempts=0; startup_rejections=1;
+    gpu_hd_textures_preload_gl(bytes,1,try_upload);
+    check(startup_attempts==2,"a rejected upload leaves both budgets available");
     gl_renderer_set_swap_interval(0);
     if(!gl_renderer_init_context(win)) return 2;
     if(s_hiw) check(hiw_ensure(0,64)!=NULL,"high-resolution window allocated before draws");
+    gpu_hd_textures_reset_tracking();
     state(); gr_vram_transfer_in(512,0,4,4,source_words);
+    for(int st=0;st<2;++st) {
+        const int full[4]={0,0,3,3};
+        GpuHdTextureImage image={0};
+        check(gpu_hd_textures_acquire_gl_draw(texture_page,0,0,full,0,st,&image) &&
+              !image.rgba && image.width==16 && image.height==16,
+              "first direct draw reuses the startup texture after tracking reset");
+        gpu_hd_textures_release_image(&image);
+    }
+    /* Extending the draw by one native column requires a new composition. */
+    const int wider[4]={0,0,4,3};
+    GpuHdTextureImage composite={0};
+    check(gpu_hd_textures_acquire_gl_draw(texture_page,0,0,wider,0,0,&composite) &&
+          composite.rgba && composite.width==20 && composite.alpha_mode==4,
+          "startup cache cannot supply a partial match");
+    gpu_hd_textures_release_image(&composite);
     wait_ready(0); wait_ready(1);
     check(gpu_hd_textures_reload(error,sizeof(error)),"live pack reload succeeds");
     /* No new upload: a reload must retain identities of resident textures. */
@@ -1693,7 +1725,7 @@ int main(int argc,char** argv) {
         /* A hashed pack with a numeric name among its pictures stays hashed. */
         char mixed_root[2304];
         snprintf(mixed_root,sizeof(mixed_root),"%s/mixed",argv[1]);
-        pack_png(mixed_root,0);
+        pack_png(mixed_root,0,0);
         snprintf(numeric_png,sizeof(numeric_png),"%s/replacements/12345678-0.png",mixed_root);
         bf=fopen(numeric_png,"wb"); check(bf!=NULL,"stray numeric PNG open");
         if(bf){check(png_write_rgba(bf,beetle_rgba,16,16),"stray numeric PNG fixture");fclose(bf);}

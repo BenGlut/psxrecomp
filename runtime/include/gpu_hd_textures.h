@@ -116,7 +116,8 @@ typedef struct GpuHdTextureImage {
     int alpha_mode;
     void* lease;
 } GpuHdTextureImage;
-/* Startup only. Pixels are borrowed until the callback returns. */
+/* Startup only. The callback borrows the pixels and returns nonzero on
+ * success. Only successful uploads consume the image and byte budgets. */
 void gpu_hd_textures_preload_gl(size_t budget, unsigned limit,
                                 int (*upload)(const GpuHdTextureImage*));
 

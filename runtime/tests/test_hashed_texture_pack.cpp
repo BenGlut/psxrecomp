@@ -117,8 +117,8 @@ bool decode_fails(HashedTexturePack* pack, uint64_t id) {
 void startup_preload(const fs::path& root) {
     namespace tp = psx_texpreload;
     const auto folder = root / "replacements";
-    const char* first = "texupload-C16-000CA76CB9B329DC-4x2-2-0-2x2.png";
-    const char* second = "texpage-P4-3631D2A04EC85311-9CBCDEA9305D7528-64x256-4-2-8x2-P0-15.png";
+    const char* first = "texupload-C16-000CA76CB9B329DC-4x2-0-0-4x2.png";
+    const char* second = "texupload-P4-3631D2A04EC85311-9CBCDEA9305D7528-2x2-0-0-8x2-P0-15.png";
     png(folder / first);
     png(folder / "nested" / "preload" / second, 16, 4);
     {
@@ -127,17 +127,22 @@ void startup_preload(const fs::path& root) {
         check(!tp::next_startup(pack.get(), cursor), "no implicit startup images");
     }
     png(folder / "preload" / first); // Duplicate: never choose one arbitrarily.
+    png(folder / "preload" / "texupload-C16-000CA76CB9B329DD-4x2-0-0-2x2.png");
+    png(folder / "preload" / "texupload-C16-000CA76CB9B329DD-4x2-2-0-2x2.png");
+    png(folder / "preload" / "texpage-P4-3631D2A04EC85311-9CBCDEA9305D7528-64x256-4-2-8x2-P0-15.png");
+    png(folder / "preload" / "texupload-C16-000CA76CB9B329DE-257x1-0-0-257x1.png");
     fs::rename(folder / "nested" / "preload" / second, folder / "preload" / second);
     auto pack = create(root);
     HdTexturePreloadResult stats{};
-    hashed_texture_pack_preload(pack.get(), size_t(1) << 20, 1, &stats);
+    check(hashed_texture_pack_preload(pack.get(), size_t(1) << 20, 1, &stats) == 1 &&
+          stats.loaded == 5, "tiles remain available to the normal replacement path");
     size_t cursor = 0;
     const auto id = tp::next_startup(pack.get(), cursor);
     HashedTexturePixels pixels{};
     check(id && hashed_texture_pack_acquire_decoded(pack.get(), id, &pixels) == HD_TEXTURE_LOOKUP_FOUND &&
           pixels.width == 16 && pixels.height == 4, "startup ID selects the requested image");
     hashed_texture_pixels_release(&pixels);
-    check(!tp::next_startup(pack.get(), cursor), "ambiguous startup image skipped");
+    check(!tp::next_startup(pack.get(), cursor), "skip duplicates, tiles and multi-page sources");
     hashed_texture_pack_reset_tracking(pack.get());
     cursor = 0;
     check(id == tp::next_startup(pack.get(), cursor), "VRAM reset preserves immutable pack identity");

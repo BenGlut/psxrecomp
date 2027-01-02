@@ -40,6 +40,23 @@ Choose a game/package folder containing `replacements/` and `dumps/`, or choose
 `replacements/` itself. Replacement PNG/JPEG/static WebP images can live in subdirectories. See the
 [player workflow](HD_TEXTURE_PACKS.md) for dumping, editing and reloading.
 
+### Optional OpenGL startup uploads
+
+For an image drawn independently at startup, move its existing file directly
+into `replacements/preload/`. Keep the filename and remove duplicates. Only
+resident, unambiguous entries covering the entire source at offset (0, 0)
+within 256 × 256 native texels are eligible. The size of the HD image can be
+larger. OpenGL prepares up to 64 images and one quarter of its base-level
+cache budget. Failed decodes and uploads leave room for later entries.
+
+Choose images for which one match covers the draw. The draw's UVs, surviving
+VRAM regions and other matches are only known at draw time. A draw spanning
+several entries or exposing native pixels still builds its own composition
+on demand, even when a whole source is also used by a standalone draw.
+Leave composition-only assets outside this directory.
+
+### Filenames
+
 Paletted filename stems follow this grammar:
 
 ```text

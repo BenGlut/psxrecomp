@@ -96,7 +96,7 @@ def main():
     if not args.build_only:
         arguments=list(args.argument)
         if args.hd_pack:
-            pack=out/'pack'; (pack/'replacements').mkdir(parents=True,exist_ok=True)
+            pack=out/'pack'; (pack/'replacements'/'preload').mkdir(parents=True,exist_ok=True)
             (pack/'beetle'/'demo-texture-replacements').mkdir(parents=True,exist_ok=True)
             (pack/'beetle-other'/'demo-texture-replacements').mkdir(parents=True,exist_ok=True)
             (pack/'numeric'/'replacements').mkdir(parents=True,exist_ok=True)

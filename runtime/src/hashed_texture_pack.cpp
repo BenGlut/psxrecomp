@@ -441,8 +441,11 @@ void add_entry(HashedTexturePack& p, const HashedTextureKey& key, const fs::path
         group.texels = {key.offset_x, key.offset_y, key.width, key.height};
         group.hashes[key.source_hash].push_back(p.entries.size());
     }
-    // Opt in by moving an existing file to replacements/preload/.
-    if (path.parent_path().filename() == "preload" && path.parent_path().parent_path() == p.replacements)
+    // Only whole sources that fit a single page can opt in as standalone
+    // draws. A draw spanning multiple regions uses a separate composition key.
+    if (key.offset_x == 0 && key.offset_y == 0 && key.width <= 256 && key.height <= 256 &&
+        key.width == key.source_width_words * expansion(key.depth) && key.height == key.source_height &&
+        path.parent_path().filename() == "preload" && path.parent_path().parent_path() == p.replacements)
         p.startup.push_back(p.entries.size());
     p.entries.push_back({key, psx_path::utf8(path), false});
 }

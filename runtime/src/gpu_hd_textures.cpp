@@ -608,10 +608,10 @@ extern "C" void gpu_hd_textures_preload_gl(size_t budget, unsigned limit,
         if (psx_texpreload::acquire_source(pack, id, source) != HD_TEXTURE_LOOKUP_FOUND) continue;
         const size_t bytes = source->rgba_bytes();
         if (!bytes || bytes > budget) continue;
-        --limit;
-        budget -= bytes;
-        HashedTexturePixels pixels{};
-        if (hashed_texture_pack_acquire_decoded(pack, id, &pixels) != HD_TEXTURE_LOOKUP_FOUND) continue;
+        // Expand the very source we sized. The lease also covers a rejected upload.
+        Lease part;
+        auto& pixels = part.hashed;
+        if (!psx_texpreload::Lease::acquire(std::move(source), pixels)) continue;
         GpuHdTextureImage image{};
         image.rgba = pixels.rgba;
         image.stride = pixels.stride;
@@ -619,9 +619,9 @@ extern "C" void gpu_hd_textures_preload_gl(size_t budget, unsigned limit,
         image.height = image.source_height = pixels.height;
         image.cache_key = id;
         image.generation = generation;
-        const int ok = upload(&image);
-        hashed_texture_pixels_release(&pixels);
-        if (!ok) break;
+        if (!upload(&image)) continue;
+        --limit;
+        budget -= bytes;
     }
 }
 extern "C" void gpu_hd_textures_note_gl_cache(int eviction) {
