@@ -102,6 +102,9 @@ struct Image {
     }
 };
 
+// Return an unambiguous, opt-in replacement ID or zero at the end.
+uint64_t next_startup(HashedTexturePack* pack, size_t& cursor);
+
 // Hold the same source across a composition cache lookup and a possible
 // draw. Taking this reference does not expand compressed pixels.
 int acquire_source(HashedTexturePack* pack, uint64_t id, std::shared_ptr<const Image>& source);
